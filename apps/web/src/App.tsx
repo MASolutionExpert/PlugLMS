@@ -4,6 +4,7 @@ import LoginPage from './pages/LoginPage';
 import AdminLayout from './layouts/AdminLayout';
 import ParticipantLayout from './layouts/ParticipantLayout';
 import UsersPage from './pages/UsersPage';
+import CoursesPage from './pages/CoursesPage';
 import SettingsPage from './pages/SettingsPage';
 import RolesPage from './pages/RolesPage';
 import ParticipantHome from './pages/ParticipantHome';
@@ -31,6 +32,7 @@ export default function App() {
         <Route path="/" element={<AdminLayout />}>
           <Route index element={<Navigate to="/users" replace />} />
           <Route path="users" element={<UsersPage />} />
+          <Route path="courses" element={<CoursesPage />} />
           <Route path="roles" element={<RolesPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
