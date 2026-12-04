@@ -9,7 +9,7 @@ build/
 # Prisma
 apps/server/prisma/*.db
 
-# Environment / secrets — هرگز کامیت نشوند
+# Environment / secrets — never commit
 .env
 .env.*
 !.env.example
