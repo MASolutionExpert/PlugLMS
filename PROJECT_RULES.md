@@ -1,63 +1,197 @@
-# 📜 قانون پروژه PlugLMS — PROJECT_RULES.md
+# PlugLMS Project Rules — PROJECT_RULES.md
 
-این فایل **قانون رسمی پروژه** است. هر ایجنت/توسعه‌دهنده‌ای که روی این مخزن کار می‌کند **موظف است** قبل از هر تغییری آن را بخواند و رعایت کند. این قانون توسط مالک پروژه ثبت شده و بدون تأیید او قابل تغییر نیست.
+This file is the **official project charter**. Every agent/developer working on this repository
+**must** read it before making any change and comply with it. This charter is owned by the
+project owner and cannot be changed without their approval.
 
 ---
 
-## ۱) چرخه انتشار (Release Workflow) — بدون استثنا
+## 1) Release workflow — no exceptions
 
-1. هر تغییر کد باید **فوراً** در شاخه `main` مخزن GitHub کامیت و پوش شود تا همیشه یک نسخه ذخیره‌شده از تغییرات موجود باشد.
-2. هر انتشار جدید با شماره نسخه **Prerelease** منتشر می‌شود (مثال: `v0.2.0-alpha.1`، `v0.3.0-rc.1`).
-3. مالک پروژه نسخه Prerelease را روی **سرور واقعی** نصب و تست می‌کند و تأیید می‌دهد.
-4. فقط بعد از تأیید مالک، همان نسخه به عنوان **نسخه پایدار (Stable/Latest)** ثبت و منتشر می‌شود.
-5. نسخه‌گذاری طبق [SemVer](https://semver.org/lang/fa/): تغییر بزرگ → Major، افزودن قابلیت → Minor، اصلاح → Patch.
-6. هر نسخه باید **Release Notes** کامل فارسی داشته باشد: چه ساخته شد، چه چیزی تست شود، نحوه نصب/آپگرید.
+1. Every code change must be committed and pushed to the `main` branch of the GitHub repository
+   immediately, so a saved version of the current changes always exists.
+2. Every new release is published with a **Prerelease** version number
+   (e.g. `v0.2.0-alpha.1`, `v0.3.0-rc.1`).
+3. The project owner installs and tests the Prerelease on the **real server** and gives approval.
+4. Only after the owner approves, that version is recorded and published as **Stable/Latest**.
+5. Versioning follows [SemVer](https://semver.org/): breaking change → Major, new feature → Minor,
+   fix → Patch.
+6. Every release must have complete **Release Notes** (in English): what was built, what to test,
+   how to install/upgrade.
 
-## ۲) قوانین فنی ثابت (فقط با تأیید مالک تغییر می‌کنند)
+> **Note on user-facing language:** release notes, docs and all repository/CI content are written in
+> **English** (see section 8). The *product UI* itself remains **Persian / RTL** (see section 9).
 
-- **پایگاه‌داده فقط PostgreSQL** است. هیچ ORM یا موتور دیگری و هیچ دیتابیس دیگری جایگزین نمی‌شود.
-- **فرانت‌اند و بک‌اند هر دو TypeScript** هستند (مونوریپو npm workspaces) تا پروژه یکپارچه بماند و نیازی به وصله‌های بین‌زبانی نباشد:
-  - بک‌اند: NestJS + Prisma (ماژولار، هر دامنه یک ماژول)
-  - فرانت‌اند: React + Vite + Ant Design (فارسی، راست‌به‌چپ)
-  - انواع مشترک: `packages/shared`
-- **سامانه کاملاً ماژولار** است: هر قابلیت یک ماژول مستقل بک‌اند + صفحه/کامپوننت فرانت‌اند.
-- **RBAC از ریشه**: نقش‌ها و دسترسی‌ها (Permissions) جدول‌محور هستند؛ هیچ اندپوینتی بدون Guard و Permission باقی نمی‌ماند. نقش‌های پایه: `SUPER_ADMIN`، `ADMIN` (اپراتور)، `PARTICIPANT` (کاربر). نقش‌های سفارشی با scope دلخواه باید از همین ریشه ساخته شوند.
-- **ورود کاربر (PARTICIPANT) با تأیید پیامکی OTP** است. اپراتور و سوپر ادمین با نام کاربری/رمز وارد می‌شوند.
-- **موتور وبینار PlugNmeet** است؛ اتصال سرور-به-سرور با هدرهای `API-KEY` و `HASH-SIGNATURE` (HMAC-SHA256 از بدنه درخواست با Secret) طبق اسناد رسمی.
-- رابط کاربری **فارسی و RTL** است.
+## 2) Fixed technical rules (changed only with owner approval)
 
-## ۳) قاعده طلایی: هیچ چیز نمایشی و فیک ممنوع
+- **Database is PostgreSQL only.** No other ORM or engine, and no other database, may replace it.
+- **Front-end and back-end are both TypeScript** (npm-workspaces monorepo) so the project stays
+  unified with no cross-language glue:
+  - Back-end: NestJS + Prisma (modular, one module per domain)
+  - Front-end: React + Vite + Ant Design (Persian, RTL)
+  - Shared types: `packages/shared`
+- **The system is fully modular:** every feature is an independent back-end module + a front-end
+  page/component.
+- **RBAC from the root:** roles and permissions are table-driven; no endpoint may remain without a
+  Guard and a permission. Base roles: `SUPER_ADMIN`, `ADMIN` (operator), `PARTICIPANT` (user).
+  Custom roles with any scope must be built on this same root.
+- **Participant login is via SMS OTP** verification. Operators and super admins log in with
+  username/password.
+- **The webinar engine is PlugNmeet**; server-to-server connection uses the `API-KEY` and
+  `HASH-SIGNATURE` headers (HMAC-SHA256 of the request body with the Secret) per the official docs.
+- The user interface is **Persian and RTL** (this is the only place Persian is allowed — see
+  section 9).
 
-- هر قابلیتی که ساخته می‌شود **اول از ریشه در بک‌اند** با منطق واقعی و اتصال واقعی به دیتابیس/سرویس ساخته می‌شود؛ سپس UI واقعی به آن وصل می‌شود.
-- **ممنوع**: داده فیک، Mock، پاسخ ثابت، دکمه بی‌عملکرد، جدول خالی نمایشی، «به‌زودی» بدون بک‌اند واقعی، حذف اعتبارسنجی، سکوت کردن خطا (swallow) یا سلب مسئولیت با `any`.
-- اگر بخشی واقعاً به فاز بعدی موکول شده، در UI صریح نوشته می‌شود «این بخش در فاز X ساخته می‌شود» و هیچ ظاهر فریبنده‌ای ندارد.
-- هر مسیر API باید مستند و قابل‌تست باشد؛ کدی که کامپایل می‌شود ولی منطق ندارد کد ناقص است و نباید کامیت شود.
+## 3) Golden rule: nothing fake or demo
 
-## ۴) امنیت — همیشه و از اول
+- Every feature must first be built **from the root in the back-end** with real logic and real
+  connections to the database/services; then real UI is attached to it.
+- **Forbidden:** fake data, mocks, hardcoded responses, dead buttons, demo empty tables,
+  "coming soon" with no real back-end, removing validation, swallowing errors, or hiding behind
+  `any`.
+- If a part is genuinely deferred to a later phase, the UI must state explicitly "this section is
+  built in phase X" with no misleading appearance.
+- Every API route must be documented and testable; code that compiles but has no real logic is
+  incomplete and must not be committed.
 
-- هیچ توکن، کلید، رمز یا Secret در کد، فایل، لاگ یا پیام چت نوشته/کامیت نمی‌شود. تنظیمات محرمانه فقط از طریق `.env` (خارج از گیت) یا Settings رمزنگاری‌شده‌ی سوپر ادمین (AES-256-GCM با `SETTINGS_ENCRYPTION_KEY`) نگه داشته می‌شوند.
-- رمزهای عبور با bcrypt (حداقل ۱۰ rounds)، کدهای OTP هش‌شده با SHA-256 ذخیره می‌شوند؛ هرگز متن ساده.
-- OTP: ۶ رقم، انقضا پیش‌فرض ۱۲۰ ثانیه، حداکثر ۵ تلاش، محدودیت نرخ ارسال (۵ کد در ۱۰ دقیقه برای هر شماره)، دکمه ارسال مجدد با تأخیر.
-- همه کوئری‌های مرتبط با کاربر با شناسه و نقش او از توکن محدود می‌شوند؛ هیچ‌گاه شناسه خامِ فرستاده‌شده از کلاینت به‌عنوان مالک پذیرفته نمی‌شود.
-- ورودی همه اندپوینت‌ها با `class-validator` اعتبارسنجی می‌شود (ValidationPipe با whitelist و transform).
-- شماره تلفن‌ها قبل از ذخیره نرمال‌سازی می‌شوند (تبدیل `+98`/`0098`/`9` به `09…`، ارقام فارسی به لاتین).
+## 4) Security — always, from day one
 
-## ۵) مراحل توسعه (Phase Plan) — هر فاز با تأیید مالک شروع و بسته می‌شود
+- No token, key, password or secret is ever written/committed into code, files, logs or chat.
+  Sensitive configuration is kept only via `.env` (outside git) or the encrypted super-admin
+  Settings (AES-256-GCM with `SETTINGS_ENCRYPTION_KEY`).
+- Passwords are stored with bcrypt (at least 10 rounds); OTP codes are stored hashed with SHA-256,
+  never in plain text.
+- OTP: 6 digits, default expiry 120 seconds, max 5 attempts, send-rate limit (5 codes / 10 minutes
+  per phone number), resend button with delay.
+- All user-related queries are scoped by the id and role from the token; a raw id sent from the
+  client is never accepted as proof of ownership.
+- All endpoint input is validated with `class-validator` (ValidationPipe with `whitelist` and
+  `transform`).
+- Phone numbers are normalized before storage (`+98`/`0098`/`9` → `09…`, Persian digits → Latin).
 
-- **فاز ۱ — پایه**: مونوریپو، زیرساخت نصب (Docker/Compose/Install Script)، CI/CD گیت‌هاب، اسکیمای دیتابیس (RBAC، کاربران، OTP، تنظیمات، AuditLog)، ورود OTP + ورود نام‌کاربری/رمز، JWT با Refresh، پنل‌های سه‌گانه (کاربر/اپراتور/سوپر ادمین)، مدیریت کاربران، تنظیمات سوپر ادمین (پیامک + PlugNmeet با تست اتصال واقعی)، ماژول کلاینت PlugNmeet و ماژول پیامک با درایور واقعی (Kavenegar + کنسول برای توسعه).
-- **فاز ۲ — دوره و شرکت‌کنندگان**: مدل دوره، ورودی شماره‌ها (تکی/چندتایی با کاما/ایمپورت اکسل ستونی)، ساخت اتاق وبینار هر دوره از PlugNmeet، لینک اختصاصی شرکت فقط برای شماره‌های تعریف‌شده، داشبورد کاربر با دوره‌هایش و ورود به کلاس.
-- **فاز ۳ — آزمون‌ساز**: موتور آزمون واقعی (سوال، گزینه، نمره، زمان، ترتیب تصادفی)، تب آزمون در صفحه دوره، ورودی‌های اولیه آزمون (شماره + نام)، مشارکت فقط برای شماره‌های تعریف‌شده.
-- **فاز ۴ — حضور و غیاب و گزارش**: ثبت حضور از رویدادهای وبینار بر اساس شماره، نمرات آزمون، تب گزارش دوره، خروجی اکسل واقعی.
-- **فاز ۵ — تمیزکاری و پایدارسازی**: بازبینی امنیتی، لاگ‌ها، بهینه‌سازی، مستندسازی نهایی، نسخه پایدار `v1.0.0`.
+## 5) Development phases — each phase starts and closes with owner approval
 
-## ۶) قواعد کد
+- **Phase 1 — Foundation:** monorepo, install infrastructure (Docker/Compose/install script),
+  GitHub CI/CD, database schema (RBAC, users, OTP, settings, audit log), OTP login +
+  username/password login, JWT with refresh, the three panels (participant/operator/super admin),
+  user management, super-admin settings (SMS + PlugNmeet with real connection test), the PlugNmeet
+  client module and the SMS module with a real driver (Kavenegar + console for development).
+- **Phase 2 — Courses & participants:** course model, phone input (single / comma-separated /
+  columnar Excel import), a PlugNmeet webinar room per course, a participant link valid only for
+  defined phone numbers, participant dashboard with their courses and class entry.
+- **Phase 3 — Exam builder:** real exam engine (question, option, score, time, random order), exam
+  tab on the course page, initial exam inputs (phone + name), participation only for defined phone
+  numbers.
+- **Phase 4 — Attendance & reports:** attendance captured from webinar events by phone, exam
+  scores, course report tab, real Excel export.
+- **Phase 5 — Cleanup & hardening:** security review, logs, optimization, final documentation,
+  stable release `v1.0.0`.
 
-- زبان: TypeScript strict؛ بدون `any` بدون توجیه.
-- کامیت‌ها با پیام گویا (فارسی یا انگلیسی، یکدست).
-- هر فاز قبل از انتشار باید حداقل: build کامل، typecheck و تست‌های واحد موجود سبز باشد.
-- فایل‌های حساس (`.env` و مشابه) هرگز کامیت نمی‌شوند؛ فقط `.env.example`.
-- فایل `AGENTS.md` و `CLAUDE.md` به این قانون اشاره می‌کنند و باید دست‌نخورده بمانند.
+## 6) Code rules
 
-## ۷) تعریف «تمام‌شده» (Definition of Done)
+- Language: strict TypeScript; no `any` without justification.
+- Commits with a clear message, **in English**, imperative mood (e.g. `Add course module`).
+- Before any release, at minimum: full build, typecheck and existing unit tests must be green.
+- Sensitive files (`.env` and similar) are never committed; only `.env.example`.
+- `AGENTS.md` and `CLAUDE.md` refer to this charter and must be kept consistent with it.
 
-یک قابلیت «تمام‌شده» است وقتی: منطق بک‌اند واقعی دارد، دیتابیسش طراحی شده، Guard/Permission دارد، UI فارسی به API واقعی وصل است، build و تست‌ها سبز است و در قالب یک نسخه Prerelease منتشر شده است.
+## 7) Database, ORM & migration rules (CRITICAL — mandatory from day one)
+
+The database layer is the highest-risk part of this project. These rules exist to guarantee that
+`prisma migrate deploy` always produces a correct schema on a fresh PostgreSQL, that no data is
+lost, and that every schema change is reviewable and reversible.
+
+### 7.1) Single source of truth
+
+- `apps/server/prisma/schema.prisma` is the **only** source of truth for the schema.
+- Hand-written SQL must **never** be applied to a database directly; schema changes are made only
+  through Prisma migrations.
+- After any `schema.prisma` change, run `prisma generate` and commit the regenerated client usage
+  (never commit generated client code itself; it is git-ignored).
+
+### 7.2) Creating migrations
+
+- Schema changes are captured with `prisma migrate dev --name <change_summary>` (local/dev, needs a
+  reachable database) and applied to servers with `prisma migrate deploy` (production, no prompts).
+- Every migration lives in `apps/server/prisma/migrations/<timestamp>_<name>/migration.sql`.
+- **Timestamp ordering:** a migration folder timestamp is a sort key. New migrations must be created
+  with a timestamp **later** than all existing ones and roughly equal to "now". Never hand-write a
+  migration with a future date, and never reuse/renumber an existing timestamp. If ordering is ever
+  wrong, fix it immediately before release.
+- **Never edit, delete or renumber a migration that has already been applied** to any real
+  database. Corrections happen as a **new** migration (additive/forward-fix), not by rewriting
+  history.
+- **Migration hygiene:** one logical change per migration, keep it small and reviewable, and always
+  review the generated SQL before committing it. `CREATE TABLE` statements in the very first (init)
+  migration may use `IF NOT EXISTS`; **all later migrations must not** — a later migration must
+  fail loudly if its expected state is missing, rather than silently skipping.
+
+### 7.3) Destructive and data-safe changes
+
+- Prefer **additive** changes (add nullable column, add table, add index) over destructive ones.
+- Never drop a column/table or narrow a type without an explicit forward plan and owner approval.
+- Renames are done in two steps across two releases: (1) add the new column, backfill, start
+  writing to both; (2) remove the old column after the owner confirms. Never rename-and-drop in a
+  single migration.
+- Backfills of existing rows are done with idempotent `UPDATE ... WHERE <condition>` statements,
+  never a full-table blind rewrite.
+
+### 7.4) Indexes and constraints
+
+- Every foreign key gets an index. Every column used in a `WHERE`, `ORDER BY` or `JOIN` hot path
+  gets an index. Unique constraints for natural keys (`phone`, `username`, `email`, `key`).
+- Composite/uniqueness constraints that combine columns are declared explicitly and mirrored in
+  `schema.prisma` (`@@unique`, `@@index`, `@@id`) so the schema and SQL never diverge.
+- `ON DELETE` behavior (`Cascade` / `SetNull` / `Restrict`) is chosen deliberately per relation and
+  documented with a short comment in `schema.prisma`.
+
+### 7.5) Relation integrity (schema ↔ migration parity)
+
+- Every `@relation` must declare `fields` that are a real, properly-constrained column set. Prisma
+  requires FK target columns to be `@unique` (for `fields` of equal cardinality). A relation whose
+  `fields`/`references` cardinality does not match must be fixed immediately — it breaks
+  `prisma generate`.
+- **CI must catch drift.** The CI pipeline runs a migration-consistency check so that a schema that
+  does not match its migrations, or an out-of-order/inconsistent migration set, fails the build
+  (see `.github/workflows/ci.yml`). No release may ship with a red migration check.
+
+### 7.6) Seeding
+
+- Seeding is **idempotent** and safe to run many times (`upsert` on natural keys; never blind
+  `create`).
+- Seeds contain **only** data, never schema/table creation. Schema creation is `prisma migrate
+  deploy`'s job exclusively.
+- Seed and migrations must stay in sync: if a migration adds a table that needs default rows, the
+  seed (not the migration) provides those rows.
+- The container `entrypoint.sh` runs `migrate deploy → seed → start server` with `set -eu` so any
+  failure aborts startup (fail-fast) instead of booting a broken instance.
+
+### 7.7) Migration verification before release
+
+- Before publishing a release that changes the schema, verify on a **clean/fresh PostgreSQL** that
+  `prisma migrate deploy` succeeds from zero and that a second `seed` run is a no-op.
+- Prefer validating on real PostgreSQL (a container, or an embedded/temporary instance) rather than
+  assuming the SQL is correct by inspection.
+
+## 8) Repository & language policy (all code, docs, CI and GitHub)
+
+- **All developer-facing content is written in English**, with no exceptions. This includes:
+  documentation (`README.md`, `PROJECT_RULES.md`, `AGENTS.md`, `CLAUDE.md`), source-code comments,
+  Prisma `schema.prisma` comments and migration SQL comments, seed descriptions, GitHub Actions
+  workflows, Dockerfiles, `deploy/` scripts, `.env.example`, package descriptions, commit messages,
+  pull requests, issues and release notes.
+- **Reason:** mixed Persian/English in code and configuration causes encoding and tooling problems
+  (broken builds, unparseable files, confusing diffs, hard-to-search errors). Keeping the
+  repository uniformly English keeps builds and CI reliable and the code searchable.
+- **The only Persian in the repository is the product's user-facing interface** — see section 9.
+
+## 9) Product UI language (the one Persian zone)
+
+- The end-user application **must be fully Persian and right-to-left (RTL)**. This applies to:
+  `apps/web` pages and layouts, UI labels/buttons/placeholders, table headers, `Ant Design`
+  `ConfigProvider` locale, and the HTML `lang="fa" dir="rtl"` document.
+- **User-facing back-end strings are also Persian** because they are displayed in the UI: API
+  validation/error messages (e.g. OTP and login errors) and the SMS OTP message template. These
+  reach the end user, so they stay Persian.
+- Everything that is **not** shown to an end user (logs, internal logs messages, comments, docs,
+  CI, scripts) is English per section 8.
