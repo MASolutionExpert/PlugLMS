@@ -14,12 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # GHCR نام مخزن را فقط با حروف کوچک می‌پذیرد؛ تگ ریلیز ممکن است حروف بزرگ داشته باشد
+      # GHCR accepts repository names in lowercase only; a release tag may contain uppercase
       - name: Normalize image name and tag
         id: norm
         run: |
           OWNER_LC=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          # نسخه ریلیز (مثلاً v0.1.0-alpha.1) برای تگ داکر بدون حرف v و امن‌سازی کاراکترها
+          # Release version (e.g. v0.1.0-alpha.1) for the Docker tag: strip the leading v and sanitize chars
           VER="${GITHUB_REF_NAME}"
           VER="${VER#v}"
           VER_LC=$(echo "${VER}" | tr '[:upper:]' '[:lower:]')
