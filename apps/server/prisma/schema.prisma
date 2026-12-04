@@ -1,0 +1,148 @@
+// PlugLMS — اسکیمای دیتابیس (PostgreSQL، RBAC جدول‌محور)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ── RBAC ─────────────────────────────────────────────────────
+
+model Role {
+  id          Int             @id @default(autoincrement())
+  name        String          @unique // SUPER_ADMIN | ADMIN | PARTICIPANT | custom
+  nameFa      String          @map("name_fa")
+  description String?
+  isSystem    Boolean         @default(false) @map("is_system") // نقش‌های پایه قابل حذف نیستند
+  createdAt   DateTime        @default(now()) @map("created_at")
+  updatedAt   DateTime        @updatedAt @map("updated_at")
+
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          Int             @id @default(autoincrement())
+  name        String          @unique // users.manage, courses.manage, ...
+  description String?
+  category    String?         // users | courses | exams | attendance | settings
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       Int       @map("role_id")
+  permissionId Int       @map("permission_id")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// ── کاربران ─────────────────────────────────────────────────
+
+model User {
+  id          Int       @id @default(autoincrement())
+  fullName    String    @map("full_name")
+  phone       String    @unique @map("phone") // شکل دیتابیس بدون صفر — 9xxxxxxxxx
+  username    String?   @unique // فقط برای اپراتور/سوپر ادمین (ورود با نام کاربری/رمز)
+  email       String?   @unique
+  password    String?   // فقط برای اپراتور/سوپر ادمین؛ bcrypt hash
+  isActive    Boolean   @default(true) @map("is_active")
+  lastLoginAt DateTime? @map("last_login_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  roles         UserRole[]
+  otpCodes      OtpCode[]
+  auditLogs     AuditLog[]
+  refreshTokens RefreshToken[]
+
+  @@map("users")
+}
+
+model UserRole {
+  userId Int  @map("user_id")
+  roleId Int  @map("role_id")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+// ── OTP ──────────────────────────────────────────────────────
+
+model OtpCode {
+  id         Int      @id @default(autoincrement())
+  phone      String   @map("phone") // شکل دیتابیس بدون صفر
+  codeHash   String   @map("code_hash") // SHA-256 از کد ۶ رقمی
+  attempts   Int      @default(0)
+  maxAttempts Int     @default(5) @map("max_attempts")
+  expiresAt  DateTime @map("expires_at")
+  isUsed     Boolean  @default(false) @map("is_used")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [phone], references: [phone], onDelete: Cascade)
+
+  @@index([phone])
+  @@map("otp_codes")
+}
+
+// ── لاگ رویدادها ─────────────────────────────────────────────
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?     @map("user_id")
+  action    String   // login, logout, create_user, update_settings, ...
+  entity    String?  // user, course, exam, ...
+  entityId  Int?     @map("entity_id")
+  ip        String?
+  userAgent String?  @map("user_agent")
+  meta      Json?    @default("{}")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([userId])
+  @@map("audit_logs")
+}
+
+// ── تنظیمات سیستم (کلید-مقدار) ──────────────────────────────
+
+model Setting {
+  id        Int      @id @default(autoincrement())
+  key       String   @unique
+  value     String   @db.Text
+  isSecret  Boolean  @default(false) @map("is_secret") // اگر true، مقدار در پاسخ API رمزنگاری‌شده نشان داده می‌شود
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
+
+// ── Refresh Token (اختیاری برای revoke) ─────────────────────
+
+model RefreshToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  tokenHash String   @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  revokedAt DateTime? @map("revoked_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
