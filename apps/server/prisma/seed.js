@@ -40,10 +40,12 @@ const PERMISSIONS = [
   { name: 'exams.manage', category: 'exams', description: 'ایجاد و مدیریت آزمون‌ها' },
   { name: 'attendance.view', category: 'attendance', description: 'مشاهده حضور و غیاب' },
   { name: 'reports.export', category: 'reports', description: 'خروجی گرفتن گزارش‌ها' },
+  { name: 'participants.manage', category: 'courses', description: 'مدیریت شرکت‌کنندگان دوره‌ها' },
 ];
 
 const ADMIN_PERMISSIONS = [
   'users.manage', 'courses.manage', 'courses.view', 'exams.manage', 'attendance.view', 'reports.export',
+  'participants.manage',
 ];
 
 async function seedRbac() {
