@@ -2,7 +2,7 @@
   "name": "@pluglms/shared",
   "version": "0.1.0-alpha.1",
   "private": true,
-  "description": "PlugLMS — انواع و ابزارهای مشترک بین فرانت‌اند و بک‌اند",
+  "description": "PlugLMS — types and utilities shared between the front-end and back-end",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
