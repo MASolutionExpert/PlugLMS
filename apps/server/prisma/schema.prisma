@@ -1,4 +1,4 @@
-// PlugLMS — اسکیمای دیتابیس (PostgreSQL، RBAC جدول‌محور)
+// PlugLMS — Database schema (PostgreSQL, table-driven RBAC)
 generator client {
   provider = "prisma-client-js"
 }
@@ -13,9 +13,9 @@ datasource db {
 model Role {
   id          Int             @id @default(autoincrement())
   name        String          @unique // SUPER_ADMIN | ADMIN | PARTICIPANT | custom
-  nameFa      String          @map("name_fa")
+  nameFa      String          @map("name_fa") // Persian display name shown in the UI
   description String?
-  isSystem    Boolean         @default(false) @map("is_system") // نقش‌های پایه قابل حذف نیستند
+  isSystem    Boolean         @default(false) @map("is_system") // base roles cannot be deleted
   createdAt   DateTime        @default(now()) @map("created_at")
   updatedAt   DateTime        @updatedAt @map("updated_at")
 
@@ -48,15 +48,15 @@ model RolePermission {
   @@map("role_permissions")
 }
 
-// ── کاربران ─────────────────────────────────────────────────
+// ── Users ───────────────────────────────────────────────────
 
 model User {
   id          Int       @id @default(autoincrement())
   fullName    String    @map("full_name")
-  phone       String    @unique @map("phone") // شکل دیتابیس بدون صفر — 9xxxxxxxxx
-  username    String?   @unique // فقط برای اپراتور/سوپر ادمین (ورود با نام کاربری/رمز)
+  phone       String    @unique @map("phone") // DB shape without leading zero — 9xxxxxxxxx
+  username    String?   @unique // operator / super admin only (username + password login)
   email       String?   @unique
-  password    String?   // فقط برای اپراتور/سوپر ادمین؛ bcrypt hash
+  password    String?   // operator / super admin only; bcrypt hash
   isActive    Boolean   @default(true) @map("is_active")
   lastLoginAt DateTime? @map("last_login_at")
   createdAt   DateTime  @default(now()) @map("created_at")
@@ -82,16 +82,18 @@ model UserRole {
 }
 
 // ── OTP ──────────────────────────────────────────────────────
+// NOTE (relation integrity): OtpCode references users(phone), which is @unique, so the FK is
+// one-to-one on phone. If a non-unique target is ever needed, model the relation differently.
 
 model OtpCode {
-  id         Int      @id @default(autoincrement())
-  phone      String   @map("phone") // شکل دیتابیس بدون صفر
-  codeHash   String   @map("code_hash") // SHA-256 از کد ۶ رقمی
-  attempts   Int      @default(0)
-  maxAttempts Int     @default(5) @map("max_attempts")
-  expiresAt  DateTime @map("expires_at")
-  isUsed     Boolean  @default(false) @map("is_used")
-  createdAt  DateTime @default(now()) @map("created_at")
+  id          Int      @id @default(autoincrement())
+  phone       String   @map("phone") // DB shape without leading zero; must match users.phone
+  codeHash    String   @map("code_hash") // SHA-256 of the 6-digit code
+  attempts    Int      @default(0)
+  maxAttempts Int      @default(5) @map("max_attempts")
+  expiresAt   DateTime @map("expires_at")
+  isUsed      Boolean  @default(false) @map("is_used")
+  createdAt   DateTime @default(now()) @map("created_at")
 
   user User @relation(fields: [phone], references: [phone], onDelete: Cascade)
 
@@ -99,7 +101,7 @@ model OtpCode {
   @@map("otp_codes")
 }
 
-// ── لاگ رویدادها ─────────────────────────────────────────────
+// ── Audit log ────────────────────────────────────────────────
 
 model AuditLog {
   id        Int      @id @default(autoincrement())
@@ -119,26 +121,26 @@ model AuditLog {
   @@map("audit_logs")
 }
 
-// ── تنظیمات سیستم (کلید-مقدار) ──────────────────────────────
+// ── System settings (key-value) ──────────────────────────────
 
 model Setting {
   id        Int      @id @default(autoincrement())
   key       String   @unique
   value     String   @db.Text
-  isSecret  Boolean  @default(false) @map("is_secret") // اگر true، مقدار در پاسخ API رمزنگاری‌شده نشان داده می‌شود
+  isSecret  Boolean  @default(false) @map("is_secret") // if true, the value is returned encrypted/masked by the API
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("settings")
 }
 
-// ── Refresh Token (اختیاری برای revoke) ─────────────────────
+// ── Refresh token (for revocation) ──────────────────────────
 
 model RefreshToken {
-  id        Int      @id @default(autoincrement())
-  userId    Int      @map("user_id")
-  tokenHash String   @unique @map("token_hash")
-  expiresAt DateTime @map("expires_at")
-  createdAt DateTime @default(now()) @map("created_at")
+  id        Int       @id @default(autoincrement())
+  userId    Int       @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
   revokedAt DateTime? @map("revoked_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
