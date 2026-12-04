@@ -68,7 +68,7 @@ export class UsersService {
     return this.toDto(u);
   }
 
-  /** ساخت کاربر (توسط اپراتور) */
+  /** Create a user (by an operator) */
   async create(data: {
     fullName: string;
     phone: string;
@@ -110,7 +110,7 @@ export class UsersService {
     return this.get(user.id);
   }
 
-  /** به‌روزرسانی کاربر */
+  /** Update a user */
   async update(
     id: number,
     data: {
@@ -153,7 +153,7 @@ export class UsersService {
     return this.get(id);
   }
 
-  /** افزودن نقش به کاربر */
+  /** Assign a role to a user */
   async assignRole(id: number, roleName: string, actorId?: number) {
     const role = await this.prisma.role.findUnique({ where: { name: roleName } });
     if (!role) throw new BadRequestException('نقش نامعتبر است');
