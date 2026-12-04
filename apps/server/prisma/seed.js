@@ -1,8 +1,8 @@
 // PlugLMS — seed داده‌های اولیه
-// اعمال مایگریشن آفلاین (ایجاد جداول + نقش‌ها + پرمیشن‌ها) سپس ساخت سوپر ادمین
+// ساخت نقش‌ها/پرمیشن‌های پایه و سوپر ادمین اولیه.
+// توجه: ساخت جداول از عهده prisma migrate deploy برمی‌آید (فایل migration.sql)؛
+// این اسکریپت فقط داده‌های اولیه را وارد می‌کند و idempotent است.
 const { PrismaClient } = require('@prisma/client');
-const fs = require('fs');
-const path = require('path');
 const bcrypt = require('bcryptjs');
 
 const prisma = new PrismaClient();
@@ -23,24 +23,65 @@ function normalizePhone(input) {
   return s;
 }
 
-async function applyMigrationFile(sqlFile) {
-  const sqlPath = path.join(__dirname, 'migrations', sqlFile);
-  if (!fs.existsSync(sqlPath)) return;
-  const sql = fs.readFileSync(sqlPath, 'utf8');
-  const statements = sql
-    .split(/;\s*[\r\n]/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0 && !s.startsWith('--'));
-  for (const stmt of statements) {
-    try {
-      await prisma.$executeRawUnsafe(stmt);
-    } catch (err) {
-      const msg = String(err && err.message ? err.message : err);
-      if (!/already exists|duplicate key/i.test(msg)) {
-        console.warn(`[seed] هشدار در اجرای دستور SQL: ${msg}`);
-      }
+const ROLES = [
+  { name: 'SUPER_ADMIN', nameFa: 'سوپر ادمین', description: 'دسترسی کامل به همه بخش‌ها' },
+  { name: 'ADMIN', nameFa: 'اپراتور', description: 'مدیریت دوره‌ها، آزمون‌ها، حضور و گزارش‌ها' },
+  { name: 'PARTICIPANT', nameFa: 'کاربر', description: 'کاربر سازمانی که با تأیید پیامکی وارد می‌شود' },
+];
+
+const PERMISSIONS = [
+  { name: 'users.manage', category: 'users', description: 'مدیریت کاربران (ایجاد، ویرایش، غیرفعال‌سازی)' },
+  { name: 'roles.manage', category: 'users', description: 'مدیریت نقش‌ها و پرمیشن‌ها' },
+  { name: 'settings.manage', category: 'settings', description: 'مدیریت تنظیمات سیستم' },
+  { name: 'courses.manage', category: 'courses', description: 'ایجاد و مدیریت دوره‌ها' },
+  { name: 'courses.view', category: 'courses', description: 'مشاهده دوره‌ها' },
+  { name: 'exams.manage', category: 'exams', description: 'ایجاد و مدیریت آزمون‌ها' },
+  { name: 'attendance.view', category: 'attendance', description: 'مشاهده حضور و غیاب' },
+  { name: 'reports.export', category: 'reports', description: 'خروجی گرفتن گزارش‌ها' },
+];
+
+const ADMIN_PERMISSIONS = [
+  'users.manage', 'courses.manage', 'courses.view', 'exams.manage', 'attendance.view', 'reports.export',
+];
+
+async function seedRbac() {
+  for (const r of ROLES) {
+    await prisma.role.upsert({
+      where: { name: r.name },
+      update: { nameFa: r.nameFa, description: r.description },
+      create: { name: r.name, nameFa: r.nameFa, description: r.description, isSystem: true },
+    });
+  }
+  for (const p of PERMISSIONS) {
+    await prisma.permission.upsert({
+      where: { name: p.name },
+      update: { category: p.category, description: p.description },
+      create: p,
+    });
+  }
+
+  const allPerms = await prisma.permission.findMany();
+  const superRole = await prisma.role.findUnique({ where: { name: 'SUPER_ADMIN' } });
+  for (const p of allPerms) {
+    await prisma.rolePermission.upsert({
+      where: { roleId_permissionId: { roleId: superRole.id, permissionId: p.id } },
+      update: {},
+      create: { roleId: superRole.id, permissionId: p.id },
+    });
+  }
+
+  const adminRole = await prisma.role.findUnique({ where: { name: 'ADMIN' } });
+  for (const name of ADMIN_PERMISSIONS) {
+    const p = await prisma.permission.findUnique({ where: { name } });
+    if (p) {
+      await prisma.rolePermission.upsert({
+        where: { roleId_permissionId: { roleId: adminRole.id, permissionId: p.id } },
+        update: {},
+        create: { roleId: adminRole.id, permissionId: p.id },
+      });
     }
   }
+  console.log('[seed] نقش‌ها و پرمیشن‌های پایه آماده شد.');
 }
 
 async function createSuperAdmin() {
@@ -77,8 +118,7 @@ async function createSuperAdmin() {
 }
 
 async function main() {
-  await applyMigrationFile('offline_init.sql');
-  await applyMigrationFile('offline_phase2.sql');
+  await seedRbac();
   await createSuperAdmin();
   console.log('[seed] تکمیل شد.');
 }
