@@ -1,6 +1,7 @@
 import { Layout, Menu, Typography, Button, Avatar, Dropdown } from 'antd';
 import {
   TeamOutlined,
+  BookOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   UserOutlined,
@@ -21,6 +22,7 @@ export default function AdminLayout() {
 
   const items = [
     { key: 'users', icon: <TeamOutlined />, label: 'کاربران' },
+    { key: 'courses', icon: <BookOutlined />, label: 'دوره‌ها' },
     { key: 'roles', icon: <SafetyCertificateOutlined />, label: 'نقش‌ها و دسترسی‌ها' },
     { key: 'settings', icon: <SettingOutlined />, label: 'تنظیمات سیستم' },
   ];
