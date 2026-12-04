@@ -9,8 +9,8 @@ import { PERMISSIONS_KEY } from './permissions.decorator';
 import { JwtPayload } from '@pluglms/shared';
 
 /**
- * گارد دوم: بررسی پرمیشن‌های موردنیاز اندپوینت.
- * سوپر ادمین همیشه دسترسی کامل دارد.
+ * Second guard: enforces the permissions required by an endpoint.
+ * SUPER_ADMIN always has full access.
  */
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -27,7 +27,7 @@ export class RolesGuard implements CanActivate {
     const payload = user as JwtPayload;
     if (!payload) throw new ForbiddenException('احراز هویت لازم است');
 
-    // سوپر ادمین دسترسی کامل دارد
+    // SUPER_ADMIN has full access
     if (payload.roles?.includes('SUPER_ADMIN')) return true;
 
     const has = required.every((p) => payload.permissions?.includes(p));
