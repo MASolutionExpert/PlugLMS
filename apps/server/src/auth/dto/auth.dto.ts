@@ -1,13 +1,13 @@
 import { IsOptional, IsString, Length, Matches } from 'class-validator';
 
-/** درخواست ارسال کد تأیید */
+/** Request to send a verification code */
 export class RequestOtpDto {
   @IsString()
   @Length(10, 16)
   phone!: string;
 }
 
-/** تأیید کد پیامکی */
+/** Verify the SMS code */
 export class VerifyOtpDto {
   @IsString()
   @Length(10, 16)
@@ -18,7 +18,7 @@ export class VerifyOtpDto {
   code!: string;
 }
 
-/** ورود اپراتور/سوپر ادمین */
+/** Operator / super admin login */
 export class LoginPasswordDto {
   @IsString()
   @Length(3, 64)
@@ -29,7 +29,7 @@ export class LoginPasswordDto {
   password!: string;
 }
 
-/** تازه‌سازی توکن */
+/** Refresh token */
 export class RefreshDto {
   @IsString()
   refreshToken!: string;
