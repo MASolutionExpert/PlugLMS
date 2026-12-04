@@ -1,13 +1,23 @@
 # AGENTS.md — PlugLMS
 
-هر ایجنتی که روی این مخزن کار می‌کند باید:
+Every agent working on this repository must:
 
-1. **قبل از هر تغییر** فایل `PROJECT_RULES.md` را کامل بخواند؛ آن فایل قانون رسمی پروژه است و رعایتش اجباری است.
-2. مهم‌ترین قواعد خلاصه:
-   - هر تغییر فوراً کامیت و به `main` پوش می‌شود؛ انتشارها Prerelease هستند و بعد از تأیید مالک Stable می‌شوند.
-   - پایگاه‌داده فقط PostgreSQL؛ فرانت و بک هر دو TypeScript (NestJS + Prisma / React + Vite + AntD)؛ UI فارسی RTL.
-   - RBAC جدول‌محور از ریشه؛ هیچ اندپوینتی بدون Guard و Permission.
-   - هیچ کد نمایشی/فیک/Mock ممنوع؛ هر قابلیت اول از ریشه در بک‌اند ساخته می‌شود.
-   - هیچ Secret در کد/فایل/لاگ/چت نوشته نمی‌شود.
-3. فاز فعلی و نقشه راه فازها در بخش ۵ فایل `PROJECT_RULES.md` است؛ بدون تأیید مالک به فاز بعد نرو.
-4. قبل از کامیت: `npm run build` و `npm run test` در ریشه باید سبز باشند.
+1. **Before any change**, read `PROJECT_RULES.md` in full; that file is the official project
+   charter and compliance with it is mandatory.
+2. The most important rules, summarized:
+   - Every change is committed and pushed to `main` immediately; releases are **Prerelease** and
+     become **Stable** only after the owner approves and tests on a real server.
+   - Database is **PostgreSQL only**; front-end and back-end are both TypeScript (NestJS + Prisma /
+     React + Vite + AntD); the product UI is **Persian RTL**.
+   - **RBAC is table-driven from the root**; no endpoint remains without a Guard and a Permission.
+   - **No demo/fake/mock code**; every feature is built from the root in the back-end first.
+   - **No secret is ever written** into code, files, logs, or chat.
+   - **Database/ORM/migration rules in section 7 of the charter are critical** — see the dedicated
+     skill `database-migrations` in `.github/skills/` and follow it for every schema change.
+3. The current phase and the phase roadmap are in section 5 of `PROJECT_RULES.md`; do not move to
+   the next phase without owner approval.
+4. Before committing: `npm run build` and `npm run test` at the repository root must be green.
+5. **Language policy:** all developer-facing content (docs, comments, CI, Dockerfiles, scripts,
+   commits, release notes) is written in **English**. The only Persian in the repository is the
+   product's user-facing UI (`apps/web` pages/layouts, user-facing API messages, SMS template). See
+   sections 8-9 of `PROJECT_RULES.md`.
