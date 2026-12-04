@@ -9,16 +9,16 @@ export interface PlugnmeetConfig {
 }
 
 export interface PlugnmeetResponse {
-  status: boolean | string; // بسته به نسخه سرور ممکن است boolean یا رشته باشد
+  status: boolean | string; // may be boolean or a string depending on the server version
   msg: string;
-  token?: string; // در پاسخ getJoinToken
+  token?: string; // present in the getJoinToken response
   [key: string]: unknown;
 }
 
 /**
- * کلاینت PlugNmeet — اتصال سرور-به-سرور طبق اسناد رسمی.
- * هر درخواست باید شامل هدرهای API-KEY و HASH-SIGNATURE باشد که هش HMAC-SHA256
- * از بدنه خام JSON با کلید Secret است.
+ * PlugNmeet client — server-to-server connection per the official docs.
+ * Every request must carry the API-KEY and HASH-SIGNATURE headers, where HASH-SIGNATURE is the
+ * HMAC-SHA256 of the raw JSON body keyed with the Secret.
  */
 @Injectable()
 export class PlugnmeetClient {
@@ -41,13 +41,13 @@ export class PlugnmeetClient {
     return this.http !== null;
   }
 
-  /** امضای درخواست: HMAC-SHA256 از بدنه خام با کلید Secret → هگز */
+  /** Request signature: HMAC-SHA256 of the raw body keyed with the Secret → hex */
   sign(body: unknown, apiSecret: string = this.apiSecret): string {
     const raw = typeof body === 'string' ? body : JSON.stringify(body);
     return createHmac('sha256', apiSecret).update(raw).digest('hex');
   }
 
-  /** ارسال درخواست POST به اندپوینت‌های PlugNmeet با هدرهای احراز */
+  /** Send a POST request to a PlugNmeet endpoint with the auth headers */
   async post<T = PlugnmeetResponse>(path: string, body: Record<string, unknown>): Promise<T> {
     if (!this.http) throw new Error('اتصال PlugNmeet پیکربندی نشده است');
     const signature = this.sign(body);
