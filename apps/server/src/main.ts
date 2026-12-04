@@ -26,6 +26,6 @@ async function bootstrap() {
 
   const port = Number(process.env.PORT || 3000);
   await app.listen(port, '0.0.0.0');
-  logger.log(`PlugLMS API در حال اجرا روی پورت ${port}`);
+  logger.log(`PlugLMS API running on port ${port}`);
 }
 bootstrap();
