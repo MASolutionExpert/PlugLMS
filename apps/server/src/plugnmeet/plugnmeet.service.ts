@@ -4,7 +4,7 @@ import { PlugnmeetClient, PlugnmeetConfig } from './plugnmeet.client';
 import { decryptSecret } from '../common/crypto.util';
 
 /**
- * سرویس PlugNmeet — بارگذاری پیکربندی از Settings و ارائه عملیات اتاق.
+ * PlugNmeet service — loads configuration from Settings and exposes room operations.
  */
 @Injectable()
 export class PlugnmeetService {
@@ -15,7 +15,7 @@ export class PlugnmeetService {
     private readonly client: PlugnmeetClient,
   ) {}
 
-  /** خواندن پیکربندی از دیتابیس و پیکربندی کلاینت. true = موفق */
+  /** Read configuration from the database and configure the client. true = success */
   async loadConfig(): Promise<boolean> {
     const baseUrl = await this.getSetting('plugnmeet.base_url');
     const apiKey = await this.getSetting('plugnmeet.api_key');
@@ -25,12 +25,12 @@ export class PlugnmeetService {
     return true;
   }
 
-  /** آیا اتصال PlugNmeet پیکربندی شده است؟ */
+  /** Is the PlugNmeet connection configured? */
   async checkConfigured(): Promise<boolean> {
     return this.loadConfig().catch(() => false);
   }
 
-  /** تست اتصال واقعی: صدازدن isRoomActive با شناسه تصادفی */
+  /** Real connection test: call isRoomActive with a random id */
   async testConnection(baseUrl: string, apiKey: string, apiSecret: string) {
     const probe = new PlugnmeetClient();
     probe.configure({ baseUrl, apiKey, apiSecret });
@@ -40,7 +40,7 @@ export class PlugnmeetService {
     return { ok, msg: res?.msg ?? 'بدون پاسخ' };
   }
 
-  /** ساخت اتاق جدید */
+  /** Create a new room */
   async createRoom(roomId: string, title: string, maxParticipants = 100) {
     if (!(await this.loadConfig())) throw new Error('اتصال PlugNmeet پیکربندی نشده است');
     return this.client.post('/auth/room/create', {
@@ -51,7 +51,7 @@ export class PlugnmeetService {
     });
   }
 
-  /** تولید توکن ورود برای کاربر */
+  /** Generate a join token for a user */
   async getJoinToken(roomId: string, userInfo: { name: string; user_id: string; is_admin?: boolean }) {
     if (!(await this.loadConfig())) throw new Error('اتصال PlugNmeet پیکربندی نشده است');
     return this.client.post('/auth/room/getJoinToken', {
@@ -65,13 +65,13 @@ export class PlugnmeetService {
     });
   }
 
-  /** پایان دادن اتاق */
+  /** End a room */
   async endRoom(roomId: string) {
     if (!(await this.loadConfig())) throw new Error('اتصال PlugNmeet پیکربندی نشده است');
     return this.client.post('/auth/room/endRoom', { room_id: roomId });
   }
 
-  /** بررسی فعال بودن اتاق */
+  /** Check whether a room is active */
   async isRoomActive(roomId: string) {
     if (!(await this.loadConfig())) throw new Error('اتصال PlugNmeet پیکربندی نشده است');
     return this.client.post('/auth/room/isRoomActive', { room_id: roomId });
@@ -85,7 +85,7 @@ export class PlugnmeetService {
   private async getSecretSetting(key: string): Promise<string | null> {
     const row = await this.prisma.setting.findUnique({ where: { key } });
     if (!row) return null;
-    // اگر مقدار قبلاً رمزنگاری شده باشد (قالب iv:tag:enc) رمزگشایی می‌شود؛ وگرنه خام برگردانده می‌شود
+    // If the value is already encrypted (iv:tag:enc format) it is decrypted; otherwise returned raw
     if (row.value.includes(':')) {
       try {
         return decryptSecret(row.value);
