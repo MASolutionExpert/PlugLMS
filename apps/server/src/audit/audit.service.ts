@@ -27,7 +27,7 @@ export class AuditService {
         },
       });
     } catch {
-      // لاگ نباید جریان اصلی را متوقف کند
+      // Logging must never interrupt the main flow
     }
   }
 }
