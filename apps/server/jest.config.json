@@ -1,0 +1,11 @@
+{
+  "preset": "ts-jest",
+  "testEnvironment": "node",
+  "rootDir": "src",
+  "testRegex": ".*\\.spec\\.ts$",
+  "moduleFileExtensions": ["ts", "js", "json"],
+  "moduleNameMapper": {
+    "^@pluglms/shared$": "<rootDir>/../../../packages/shared/src/index.ts",
+    "^@pluglms/shared/(.*)$": "<rootDir>/../../../packages/shared/src/$1"
+  }
+}
