@@ -5,7 +5,7 @@ import { SmsService } from '../sms/sms.service';
 import { PlugnmeetService } from '../plugnmeet/plugnmeet.service';
 import { encryptSecret, decryptSecret } from '../common/crypto.util';
 
-/** کلیدهای قابل ویرایش از پنل سوپر ادمین */
+/** Keys editable from the super admin panel */
 const SETTING_KEYS: Record<string, { secret: boolean; label: string }> = {
   'plugnmeet.base_url': { secret: false, label: 'آدرس سرور PlugNmeet' },
   'plugnmeet.api_key': { secret: false, label: 'کلید API' },
@@ -24,7 +24,7 @@ export class SettingsService {
     private readonly plugnmeet: PlugnmeetService,
   ) {}
 
-  /** فهرست تنظیمات با ماسک کردن مقادیر محرمانه */
+  /** List settings, masking secret values */
   async getAll() {
     const rows = await this.prisma.setting.findMany();
     const map = new Map(rows.map((r) => [r.key, r]));
@@ -46,7 +46,7 @@ export class SettingsService {
     });
   }
 
-  /** ذخیره یک تنظیم (مقادیر محرمانه رمزنگاری می‌شوند) */
+  /** Store a setting (secret values are encrypted) */
   async set(key: string, value: string, actorId?: number) {
     const meta = SETTING_KEYS[key];
     if (!meta) throw new BadRequestException('کلید تنظیم نامعتبر است');
@@ -58,7 +58,7 @@ export class SettingsService {
       update: { value: stored, isSecret: meta.secret },
     });
 
-    // اعمال فوری تنظیمات مرتبط
+    // Apply related settings immediately
     if (key === 'sms.provider') this.sms.setProvider(value);
     if (key === 'plugnmeet.api_key' || key === 'plugnmeet.api_secret') {
       await this.plugnmeet.loadConfig();
@@ -73,13 +73,13 @@ export class SettingsService {
     return { key, ok: true };
   }
 
-  /** ذخیره گروهی تنظیمات وبینار + تست اتصال واقعی */
+  /** Save webinar settings in a group + run a real connection test */
   async savePlugnmeet(
     config: { baseUrl: string; apiKey: string; apiSecret?: string },
     actorId?: number,
   ) {
     if (!config.apiSecret) {
-      // نگه‌داشتن Secret قبلی اگر جدید داده نشده
+      // Keep the existing secret if a new one was not provided
       const existing = await this.prisma.setting.findUnique({
         where: { key: 'plugnmeet.api_secret' },
       });
@@ -89,7 +89,7 @@ export class SettingsService {
     await this.set('plugnmeet.api_key', config.apiKey, actorId);
     if (config.apiSecret) await this.set('plugnmeet.api_secret', config.apiSecret, actorId);
 
-    // تست اتصال واقعی
+    // Real connection test
     const test = await this.plugnmeet.testConnection(config.baseUrl, config.apiKey, config.apiSecret ?? '');
     await this.audit.log({
       userId: actorId,
@@ -99,7 +99,7 @@ export class SettingsService {
     return test;
   }
 
-  /** تست اتصال با تنظیمات ذخیره‌شده */
+  /** Connection test using the stored settings */
   async testSavedPlugnmeet(actorId?: number) {
     const baseUrl = await this.readSetting('plugnmeet.base_url');
     const apiKey = await this.readSetting('plugnmeet.api_key');
