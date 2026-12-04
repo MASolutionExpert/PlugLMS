@@ -66,7 +66,7 @@ model User {
   otpCodes           OtpCode[]
   auditLogs          AuditLog[]
   refreshTokens      RefreshToken[]
-  createdCourses     Course[]
+  createdCourses     Course[]            @relation("CourseCreator")
   courseParticipants CourseParticipant[]
 
   @@map("users")
@@ -135,6 +135,8 @@ model Setting {
   @@map("settings")
 }
 
+// ── Refresh token (for revocation) ──────────────────────────
+
 // ── Courses (phase 2) ────────────────────────────────────────
 // A course is provisioned with a PlugNmeet webinar room. Participants are defined by phone; only
 // those phone numbers may join, via a per-phone access token carried in the join link.
@@ -188,8 +190,6 @@ model CourseAccessToken {
   @@index([phone])
   @@map("course_access_tokens")
 }
-
-// ── Refresh token (for revocation) ──────────────────────────
 
 model RefreshToken {
   id        Int       @id @default(autoincrement())
