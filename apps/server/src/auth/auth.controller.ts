@@ -17,7 +17,7 @@ import { JwtPayload } from '@pluglms/shared';
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
-  /** ارسال کد تأیید پیامکی (کاربر) */
+  /** Send an SMS verification code (participant) */
   @Post('otp/request')
   @HttpCode(200)
   @Throttle({ default: { limit: 5, ttl: 60000 } })
@@ -25,28 +25,28 @@ export class AuthController {
     return this.auth.requestOtp(dto.phone);
   }
 
-  /** تأیید کد و ورود */
+  /** Verify the code and log in */
   @Post('otp/verify')
   @HttpCode(200)
   verifyOtp(@Body() dto: VerifyOtpDto) {
     return this.auth.verifyOtp(dto.phone, dto.code);
   }
 
-  /** ورود اپراتور/سوپر ادمین */
+  /** Operator / super admin login */
   @Post('login')
   @HttpCode(200)
   login(@Body() dto: LoginPasswordDto) {
     return this.auth.loginWithPassword(dto.username, dto.password);
   }
 
-  /** تازه‌سازی توکن دسترسی */
+  /** Refresh the access token */
   @Post('refresh')
   @HttpCode(200)
   refresh(@Body() dto: RefreshDto) {
     return this.auth.refresh(dto.refreshToken);
   }
 
-  /** خروج */
+  /** Logout */
   @Post('logout')
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
@@ -54,7 +54,7 @@ export class AuthController {
     return this.auth.logout(dto.refreshToken, user.sub);
   }
 
-  /** اطلاعات کاربر جاری */
+  /** Current user info */
   @Get('me')
   @UseGuards(JwtAuthGuard)
   me(@CurrentUser() user: JwtPayload) {
