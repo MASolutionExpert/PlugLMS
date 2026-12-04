@@ -2,12 +2,14 @@
 FROM node:20-alpine AS build
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
+# ابتدا مانیفست‌ها برای لایه کش؛ (lockfile کامیت نشده، پس از کش npm استفاده نمی‌کنیم)
+COPY package.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/web/package.json apps/web/
-RUN npm install --workspace @pluglms/shared --workspace @pluglms/web --include-workspace-root=false || npm install
-
 COPY tsconfig.base.json ./
+RUN npm install
+
+# سپس سورس‌ها و بیلد
 COPY packages/shared packages/shared
 COPY apps/web apps/web
 RUN npm run build -w @pluglms/shared && npm run build -w @pluglms/web

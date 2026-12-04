@@ -2,12 +2,14 @@
 FROM node:20-alpine AS build
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
+# ابتدا مانیفست‌ها برای لایه کش؛ (lockfile کامیت نشده، پس از کش npm استفاده نمی‌کنیم)
+COPY package.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/server/package.json apps/server/
-RUN npm install --workspace @pluglms/shared --workspace @pluglms/server --include-workspace-root=false || npm install
-
 COPY tsconfig.base.json ./
+RUN npm install
+
+# سپس سورس‌ها و بیلد
 COPY packages/shared packages/shared
 COPY apps/server apps/server
 RUN npm run build -w @pluglms/shared && npm run build -w @pluglms/server
@@ -24,7 +26,9 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages/shared/dist packages/shared/dist
 COPY --from=build /app/apps/server/dist apps/server/dist
 COPY --from=build /app/apps/server/prisma apps/server/prisma
+COPY --from=build /app/apps/server/entrypoint.sh apps/server/entrypoint.sh
+RUN chmod +x apps/server/entrypoint.sh
 
 WORKDIR /app/apps/server
 EXPOSE 3000
-CMD ["sh", "-c", "npx prisma@5.22.0 migrate deploy && node prisma/seed.js && node dist/main.js"]
+CMD ["./entrypoint.sh"]
