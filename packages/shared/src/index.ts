@@ -1,13 +1,13 @@
 export { normalizePhone, displayPhone, isValidIranMobile } from './phone';
 
-/** نقش‌های پایه سیستم (RBAC از ریشه) */
+/** Base system roles (RBAC from the root) */
 export enum RoleName {
   SUPER_ADMIN = 'SUPER_ADMIN',
   ADMIN = 'ADMIN',
   PARTICIPANT = 'PARTICIPANT',
 }
 
-/** پرمیشن‌های قابل تخصیص */
+/** Assignable permissions */
 export const PERMISSIONS = [
   'users.manage',
   'roles.manage',
@@ -21,14 +21,14 @@ export const PERMISSIONS = [
 
 export type Permission = (typeof PERMISSIONS)[number];
 
-/** پاسخ استاندارد API */
+/** Standard API response */
 export interface ApiResponse<T = unknown> {
   status: 'success' | 'error';
   message?: string;
   data?: T;
 }
 
-/** کاربر */
+/** User */
 export interface UserDto {
   id: number;
   fullName: string;
