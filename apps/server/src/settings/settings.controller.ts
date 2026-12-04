@@ -23,14 +23,14 @@ export class SettingsController {
     return this.settings.set(key, dto.value, actor.sub);
   }
 
-  /** ذخیره و تست اتصال PlugNmeet */
+  /** Save and connection-test PlugNmeet */
   @Post('plugnmeet/save-test')
   @RequirePermissions('settings.manage')
   savePlugnmeet(@Body() dto: SavePlugnmeetDto, @CurrentUser() actor: JwtPayload) {
     return this.settings.savePlugnmeet(dto, actor.sub);
   }
 
-  /** تست اتصال با تنظیمات ذخیره‌شده */
+  /** Connection test using stored settings */
   @Post('plugnmeet/test')
   @RequirePermissions('settings.manage')
   testSaved(@CurrentUser() actor: JwtPayload) {
