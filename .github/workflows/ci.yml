@@ -14,8 +14,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
-      - run: npm install
+      # بدون lockfile کامیت‌شده از کش npm استفاده نمی‌کنیم تا «lock file not found» رخ ندهد
+      - name: Install dependencies
+        run: npm install
       - name: Build shared
         run: npm run build:shared
       - name: Build server
