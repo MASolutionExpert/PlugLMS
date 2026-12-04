@@ -1,32 +1,32 @@
 /**
- * نرمال‌سازی شماره موبایل ایران.
- * ورودی می‌تواند با فرمت‌های +98/0098/98/9 یا ارقام فارسی باشد.
- * خروجی شکل دیتابیس: بدون صفر ابتدایی — 9xxxxxxxxx
+ * Normalize an Iranian mobile number.
+ * The input may use the +98 / 0098 / 98 / 9 formats or Persian digits.
+ * Output is the DB shape: no leading zero — 9xxxxxxxxx
  */
 export function normalizePhone(input: string): string {
   if (!input) return '';
-  // ارقام فارسی/عربی به لاتین
+  // Persian / Arabic digits to Latin
   const fa = '۰۱۲۳۴۵۶۷۸۹';
   const ar = '٠١٢٣٤٥٦٧٨٩';
   let s = String(input).trim().replace(/[۰-۹]/g, (d) => String(fa.indexOf(d)));
   s = s.replace(/[٠-٩]/g, (d) => String(ar.indexOf(d)));
   s = s.replace(/[^0-9+]/g, '');
-  // پیش‌شماره کشور
+  // Country prefix
   if (s.startsWith('+98')) s = '0' + s.slice(3);
   else if (s.startsWith('0098')) s = '0' + s.slice(4);
   else if (s.startsWith('98') && s.length === 12) s = '0' + s.slice(2);
   else if (s.startsWith('9') && s.length === 10 && !s.startsWith('09')) s = '0' + s;
-  if (s.startsWith('09')) s = s.slice(1); // شکل دیتابیس بدون صفر
+  if (s.startsWith('09')) s = s.slice(1); // DB shape without leading zero
   return s;
 }
 
-/** نمایش شماره در فرمت استاندارد 09xxxxxxxxx */
+/** Display the number in the standard 09xxxxxxxxx format */
 export function displayPhone(dbPhone: string): string {
   const n = normalizePhone(dbPhone);
   return n.startsWith('0') ? n : '0' + n;
 }
 
-/** اعتبارسنجی شماره موبایل ایران (پس از نرمال‌سازی باید ۱۰ رقم بدون صفر باشد) */
+/** Validate an Iranian mobile number (after normalization it must be 10 digits without a leading zero) */
 export function isValidIranMobile(input: string): boolean {
   return /^9[0-9]{9}$/.test(normalizePhone(input));
 }
