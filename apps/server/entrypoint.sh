@@ -1,13 +1,14 @@
-# PlugLMS — اسکریپت ورود کانتینر بک‌اند
-# ترتیب: اعمال مایگریشن‌ها (ساخت جداول) → seed داده‌های اولیه → اجرای سرور
-# خطا در هر مرحله به معنای نبود جداول/سوپر ادمین است؛ کانتینر نباید بالا بیاید.
+#!/bin/sh
+# PlugLMS — back-end container entrypoint
+# Order: apply migrations (create tables) -> seed initial data -> start the server.
+# A failure at any step means missing tables / super admin; the container must not come up.
 set -eu
 
-echo "[entrypoint] ۱/۳ اعمال مایگریشن‌ها (ساخت جداول روی PostgreSQL)..."
+echo "[entrypoint] 1/3 applying migrations (creating tables on PostgreSQL)..."
 npx prisma migrate deploy
 
-echo "[entrypoint] ۲/۳ seed داده‌های اولیه (نقش‌ها، پرمیشن‌ها، سوپر ادمین)..."
+echo "[entrypoint] 2/3 seeding initial data (roles, permissions, super admin)..."
 node prisma/seed.js
 
-echo "[entrypoint] ۳/۳ اجرای سرور..."
+echo "[entrypoint] 3/3 starting the server..."
 exec node dist/main.js
