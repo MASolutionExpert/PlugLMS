@@ -7,6 +7,7 @@ import { HealthModule } from './health/health.module';
 import { AuthModule } from './auth/auth.module';
 import { RbacModule } from './rbac/rbac.module';
 import { UsersModule } from './users/users.module';
+import { CoursesModule } from './courses/courses.module';
 import { SettingsModule } from './settings/settings.module';
 import { AuditModule } from './audit/audit.module';
 import { SmsModule } from './sms/sms.module';
@@ -22,6 +23,7 @@ import { PlugnmeetModule } from './plugnmeet/plugnmeet.module';
     AuthModule,
     RbacModule,
     UsersModule,
+    CoursesModule,
     SettingsModule,
     AuditModule,
     SmsModule,
