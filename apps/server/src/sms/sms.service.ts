@@ -4,8 +4,8 @@ import { KavenegarProvider } from './kavenegar.provider';
 import { SmsProvider, SmsSendResult } from './sms-provider.interface';
 
 /**
- * سرویس پیامک — درایور واقعی بر اساس تنظیمات فعال (Kavenegar یا کنسول).
- * provider فعال و کلیدها از Settings خوانده می‌شوند (با فال‌بک به متغیرهای محیطی).
+ * SMS service — real driver selected by the active settings (Kavenegar or console).
+ * The active provider and keys are read from Settings (with fallback to environment variables).
  */
 @Injectable()
 export class SmsService implements OnModuleInit {
@@ -13,31 +13,31 @@ export class SmsService implements OnModuleInit {
   private provider: SmsProvider = new ConsoleSmsProvider();
 
   onModuleInit() {
-    // درایور پیش‌فرض هنگام راه‌اندازی بر اساس متغیر محیطی (تنظیمات پنل بعداً override می‌کند)
+    // Default driver chosen at startup from the env var (panel settings override it later)
     const envProvider = (process.env.SMS_PROVIDER || 'console').toLowerCase();
     this.provider = this.buildProvider(envProvider);
   }
 
-  /** ساخت درایور بر اساس نام و کلیدهای داده‌شده (از پنل یا محیط) */
+  /** Build a driver from a name and the given keys (from panel or environment) */
   buildProvider(providerName: string): SmsProvider {
     if (providerName === 'kavenegar') {
       const key = process.env.KAVENEGAR_API_KEY || '';
       const sender = process.env.KAVENEGAR_SENDER || '';
       if (!key) {
-        this.logger.warn('کلید کاوه‌نگار تنظیم نشده؛ به درایور کنسول فال‌بک می‌شود.');
+        this.logger.warn('Kavenegar API key is not set; falling back to the console driver.');
         return new ConsoleSmsProvider();
       }
       try {
         return new KavenegarProvider(key, sender);
       } catch (e) {
-        this.logger.warn(`ساخت درایور کاوه‌نگار ناموفق: ${String(e)}؛ کنسول استفاده می‌شود.`);
+        this.logger.warn(`Failed to build the Kavenegar driver: ${String(e)}; using the console driver.`);
         return new ConsoleSmsProvider();
       }
     }
     return new ConsoleSmsProvider();
   }
 
-  /** بازتنظیم درایور از پنل سوپر ادمین */
+  /** Re-select the driver from the super admin panel */
   setProvider(providerName: string) {
     this.provider = this.buildProvider(providerName);
   }
