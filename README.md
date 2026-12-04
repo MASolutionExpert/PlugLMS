@@ -1,61 +1,90 @@
-# PlugLMS — سامانه آموزش سازمانی
+# PlugLMS — Organizational Training Platform
 
-سامانه آموزش سازمانی (LMS) با وبینار مبتنی بر [PlugNmeet](https://www.plugnmeet.org)، آزمون‌ساز، ورود پیامکی (OTP) و کنترل دسترسی کامل (RBAC).
+An organizational learning management system (LMS) with [PlugNmeet](https://www.plugnmeet.org)
+webinars, an exam builder, SMS OTP login, and full access control (RBAC).
 
-- **بک‌اند:** NestJS + Prisma + PostgreSQL
-- **فرانت‌اند:** React + Vite + Ant Design (فارسی، RTL)
-- **مونوریپو:** TypeScript در هر دو سمت (`packages/shared` برای انواع مشترک)
-- **وبینار:** موتور PlugNmeet (اتصال سرور-به-سرور با API-KEY + HMAC-SHA256)
+- **Back-end:** NestJS + Prisma + PostgreSQL
+- **Front-end:** React + Vite + Ant Design (Persian, RTL)
+- **Monorepo:** TypeScript on both sides (`packages/shared` for shared types)
+- **Webinar:** PlugNmeet engine (server-to-server connection via API-KEY + HMAC-SHA256)
 
-## 📜 قانون پروژه
+## Project charter
 
-قوانین انتشار، توسعه و امنیت در [`PROJECT_RULES.md`](PROJECT_RULES.md) ثبت شده و برای همه اجباری است. خلاصه: هر تغییر فوراً پوش می‌شود؛ انتشارها **Prerelease** هستند، مالک روی سرور واقعی تست می‌کند و بعد از تأیید، نسخه **پایدار** ثبت می‌شود. هیچ قابلیت نمایشی/فیک ساخته نمی‌شود — هر چیز اول از ریشه در بک‌اند ساخته می‌شود.
+Release, development and security rules are recorded in [`PROJECT_RULES.md`](PROJECT_RULES.md) and
+are mandatory for everyone. Summary: every change is pushed immediately; releases are
+**Prerelease**, the owner tests on a real server, and only after approval does a version become
+**Stable**. No fake/demo features are built — everything is built from the root in the back-end.
 
-## 🗺 نقشه راه فازها
+**Language policy:** all developer-facing content (docs, comments, CI, Dockerfiles, scripts,
+commits, release notes) is written in **English**. The product's end-user interface (`apps/web`
+pages/layouts, user-facing API messages, SMS template) stays **Persian / RTL**. See sections 8-9 of
+`PROJECT_RULES.md`.
 
-| فاز | محتوا | وضعیت |
+## Engineering skills
+
+Operational playbooks live in [`.github/skills/`](.github/skills/) and are followed for the work
+they cover:
+
+| Skill | Scope |
+|---|---|
+| [`database-migrations`](.github/skills/database-migrations.md) | Prisma schema changes, migration hygiene, destructive-change ladder, verification on clean PostgreSQL |
+| [`api-and-security`](.github/skills/api-and-security.md) | Endpoint checklist, RBAC guards, validation, secrets, audit logging |
+| [`phase-delivery`](.github/skills/phase-delivery.md) | Modular feature recipe, commit cadence, release workflow, Definition of Done |
+| [`frontend-rtl`](.github/skills/frontend-rtl.md) | Persian/RTL UI, API client usage, permission gating |
+
+## Phase roadmap
+
+| Phase | Content | Status |
 |---|---|---|
-| ۱ | پایه: نصب، CI/CD، دیتابیس، RBAC، ورود OTP، سه پنل، تنظیمات سوپر ادمین (پیامک + PlugNmeet)، ماژول PlugNmeet | ✅ منتشر شد |
-| ۲ | دوره‌ها، ورودی شماره‌ها (تکی/کاما/اکسل)، اتاق وبینار هر دوره، داشبورد کاربر | ⏳ بعدی |
-| ۳ | آزمون‌ساز واقعی و تب آزمون در صفحه دوره | ⏳ |
-| ۴ | حضور و غیاب، نمرات، گزارش‌ها و خروجی اکسل | ⏳ |
-| ۵ | تمیزکاری، امنیت، مستندسازی، نسخه پایدار v1.0.0 | ⏳ |
+| 1 | Foundation: install, CI/CD, database, RBAC, OTP login, three panels, super-admin settings (SMS + PlugNmeet), PlugNmeet module | Published |
+| 2 | Courses, phone input (single/comma/Excel), webinar room per course, participant dashboard | Next |
+| 3 | Real exam builder and an exam tab on the course page | Pending |
+| 4 | Attendance, scores, reports and Excel export | Pending |
+| 5 | Cleanup, security, documentation, stable v1.0.0 | Pending |
 
-## 🚀 نصب روی سرور (بسته نصبی)
+## Server installation (install bundle)
 
-پیش‌نیاز: لینوکس با **Docker** و **Docker Compose**.
+Prerequisite: Linux with **Docker** and **Docker Compose**.
 
 ```bash
-# ۱) دانلود بسته نصبی (از Releases همین مخزن یا کلون مخزن)
+# 1) Download the install bundle (from this repo's Releases, or clone it)
 git clone https://github.com/MASolutionExpert/PlugLMS.git
 cd PlugLMS
 
-# ۲) اجرای نصب‌کننده (فایل .env با کلیدهای تصادفی ساخته می‌شود)
+# 2) Run the installer (it generates a .env with random secrets)
 bash deploy/install.sh
 ```
 
-اسکریپت نصب: بررسی پیش‌نیازها → تولید `.env` با Secretهای تصادفی → ساخت و اجرای کانتینرها (PostgreSQL + API + Web) → اجرای مایگریشن‌ها و Seed سوپر ادمین → چاپ آدرس و مشخصات ورود.
+The install script: checks prerequisites → generates `.env` with random secrets → builds and starts
+the containers (PostgreSQL + API + Web) → applies migrations and seeds the super admin → prints the
+URL and login credentials.
 
-- وب: `http://SERVER_IP:8080`
-- اندپوینت سلامت بک‌اند: `http://SERVER_IP:8080/api/v1/health`
-- رمز سوپر ادمین در فایل `.env` (`SUPER_ADMIN_PASSWORD`) — بعد از اولین ورود تغییر دهید.
+- Web: `http://SERVER_IP:8080`
+- Back-end health endpoint: `http://SERVER_IP:8080/api/v1/health`
+- The super admin password is in `.env` (`SUPER_ADMIN_PASSWORD`) — change it after the first login.
 
-## 🔧 توسعه محلی
+## Local development
 
 ```bash
 npm install
-cp .env.example .env        # مقادیر را تنظیم کنید
+cp .env.example .env        # set the values
 npm run build && npm test
-npm run db:deploy           # اعمال مایگریشن‌ها
-npm run db:seed             # نقش‌ها + سوپر ادمین
-npm run dev:server          # بک‌اند روی 3000
-npm run dev:web             # فرانت روی 5173 (پروکسی /api به 3000)
+npm run db:deploy           # apply migrations
+npm run db:seed             # roles + super admin
+npm run dev:server          # back-end on 3000
+npm run dev:web             # front-end on 5173 (proxies /api to 3000)
 ```
 
-## 🔌 اتصال PlugNmeet (سوپر ادمین)
+For any database schema change, read the [`database-migrations`](.github/skills/database-migrations.md)
+skill first.
 
-در پنل سوپر ادمین ← تنظیمات ← تب «وبینار (PlugNmeet)» آدرس سرور، `API Key` و `API Secret` را وارد و «تست اتصال» را بزنید. اتصال طبق اسناد رسمی با هدرهای `API-KEY` و `HASH-SIGNATURE` (HMAC-SHA256 از بدنه با Secret) انجام می‌شود.
+## PlugNmeet connection (super admin)
 
-## 📄 مجوز
+In the super admin panel → Settings → the "Webinar (PlugNmeet)" tab, enter the server URL,
+`API Key` and `API Secret`, then click "Save and connection-test". The connection follows the
+official docs using the `API-KEY` and `HASH-SIGNATURE` headers (HMAC-SHA256 of the body with the
+Secret).
+
+## License
 
 MIT
