@@ -1,3 +1,5 @@
+export { normalizePhone, displayPhone, isValidIranMobile } from './phone';
+
 /** نقش‌های پایه سیستم (RBAC از ریشه) */
 export enum RoleName {
   SUPER_ADMIN = 'SUPER_ADMIN',
