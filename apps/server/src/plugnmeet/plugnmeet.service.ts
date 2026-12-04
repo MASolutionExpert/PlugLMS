@@ -65,6 +65,24 @@ export class PlugnmeetService {
     });
   }
 
+  /**
+   * Issue a join token and return the full PlugNmeet join URL that opens the room for the user.
+   * This is the real, end-to-end entry path for a participant.
+   */
+  async getJoinUrl(
+    roomId: string,
+    userInfo: { name: string; user_id: string; is_admin?: boolean },
+  ): Promise<{ token: string; joinUrl: string }> {
+    if (!(await this.loadConfig())) throw new Error('اتصال PlugNmeet پیکربندی نشده است');
+    const res = (await this.getJoinToken(roomId, userInfo)) as { token?: string };
+    const token = res?.token;
+    if (!token) throw new Error('ورود به اتاق ناموفق بود');
+    const base = (await this.getSetting('plugnmeet.base_url'))?.replace(/\/+$/, '') ?? '';
+    // PlugNmeet opens a room by carrying the access token in the URL fragment.
+    const joinUrl = `${base}/?access-token=${encodeURIComponent(token)}`;
+    return { token, joinUrl };
+  }
+
   /** End a room */
   async endRoom(roomId: string) {
     if (!(await this.loadConfig())) throw new Error('اتصال PlugNmeet پیکربندی نشده است');
