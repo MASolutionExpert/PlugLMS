@@ -62,10 +62,12 @@ model User {
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  roles         UserRole[]
-  otpCodes      OtpCode[]
-  auditLogs     AuditLog[]
-  refreshTokens RefreshToken[]
+  roles              UserRole[]
+  otpCodes           OtpCode[]
+  auditLogs          AuditLog[]
+  refreshTokens      RefreshToken[]
+  createdCourses     Course[]
+  courseParticipants CourseParticipant[]
 
   @@map("users")
 }
@@ -131,6 +133,60 @@ model Setting {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("settings")
+}
+
+// ── Courses (phase 2) ────────────────────────────────────────
+// A course is provisioned with a PlugNmeet webinar room. Participants are defined by phone; only
+// those phone numbers may join, via a per-phone access token carried in the join link.
+
+model Course {
+  id              Int       @id @default(autoincrement())
+  title           String
+  description     String?
+  status          String    @default("draft") // draft | active | archived
+  roomId          String?   @unique @map("room_id") // PlugNmeet room id
+  roomReady       Boolean   @default(false) @map("room_ready") // true once the room is provisioned
+  maxParticipants Int       @default(100) @map("max_participants")
+  startsAt        DateTime? @map("starts_at")
+  endsAt          DateTime? @map("ends_at")
+  createdBy       Int?      @map("created_by")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  createdByUser User?                @relation("CourseCreator", fields: [createdBy], references: [id], onDelete: SetNull)
+  participants  CourseParticipant[]
+  accessTokens  CourseAccessToken[]
+
+  @@index([status])
+  @@map("courses")
+}
+
+model CourseParticipant {
+  courseId Int      @map("course_id")
+  userId   Int      @map("user_id")
+  addedAt  DateTime @default(now()) @map("added_at")
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([courseId, userId])
+  @@map("course_participants")
+}
+
+model CourseAccessToken {
+  id        Int       @id @default(autoincrement())
+  courseId  Int       @map("course_id")
+  phone     String    // normalized DB shape (no leading zero); the participant must match it
+  token     String    @unique // opaque token carried in the join link
+  expiresAt DateTime? @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, phone]) // one access link per phone per course
+  @@index([phone])
+  @@map("course_access_tokens")
 }
 
 // ── Refresh token (for revocation) ──────────────────────────
