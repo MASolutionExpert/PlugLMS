@@ -1,3 +1,15 @@
 # CLAUDE.md — PlugLMS
 
-این مخزن از `AGENTS.md` و `PROJECT_RULES.md` پیروی می‌کند. قبل از هر کاری `PROJECT_RULES.md` (قانون رسمی پروژه) و `AGENTS.md` را بخوانید و رعایت کنید: انتشار Prerelease → تست مالک روی سرور واقعی → تأیید → انتشار پایدار. پایگاه‌داده PostgreSQL، مونوریپو TypeScript (NestJS + React)، RBAC جدول‌محور، ممنوعیت کامل کد نمایشی/فیک، ممنوعیت کامیت کردن Secret‌ها.
+This repository follows `AGENTS.md` and `PROJECT_RULES.md`. Before any work, read `PROJECT_RULES.md`
+(the official project charter) and `AGENTS.md` and comply with them: release Prerelease → owner
+tests on a real server → approval → Stable release. Database is PostgreSQL; monorepo is TypeScript
+(NestJS + React); RBAC is table-driven from the root; demo/fake code is forbidden; committing
+secrets is forbidden.
+
+Language policy: developer-facing content (docs, comments, CI, Dockerfiles, scripts, commits,
+release notes) is written in **English**. The product's end-user UI (`apps/web` pages/layouts,
+user-facing API messages, SMS template) stays **Persian / RTL**. See sections 8-9 of
+`PROJECT_RULES.md`.
+
+For any database schema change, read and follow the `database-migrations` skill in
+`.github/skills/` and the rules in section 7 of `PROJECT_RULES.md`.
