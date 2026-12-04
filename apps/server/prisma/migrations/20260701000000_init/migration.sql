@@ -1,7 +1,8 @@
--- PlugLMS — مایگریشن اولیه (فاز ۱)
--- توسط Prisma migrate deploy روی PostgreSQL تازه اعمال می‌شود.
+-- PlugLMS — Initial migration (phase 1)
+-- Applied by `prisma migrate deploy` onto a fresh PostgreSQL.
+-- Data values below are user-facing and intentionally stay Persian (they render in the UI).
 
--- ── RBAC: نقش‌ها ─────────────────────────────────────────────
+-- ── RBAC: roles ─────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "roles" (
   "id"          SERIAL PRIMARY KEY,
   "name"        TEXT NOT NULL UNIQUE,
@@ -12,7 +13,7 @@ CREATE TABLE IF NOT EXISTS "roles" (
   "updated_at"  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- ── RBAC: پرمیشن‌ها ──────────────────────────────────────────
+-- ── RBAC: permissions ───────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "permissions" (
   "id"          SERIAL PRIMARY KEY,
   "name"        TEXT NOT NULL UNIQUE,
@@ -20,7 +21,7 @@ CREATE TABLE IF NOT EXISTS "permissions" (
   "category"    TEXT
 );
 
--- ── RBAC: رابطه نقش-پرمیشن ───────────────────────────────────
+-- ── RBAC: role-permission join ──────────────────────────────
 CREATE TABLE IF NOT EXISTS "role_permissions" (
   "role_id"       INTEGER NOT NULL REFERENCES "roles"("id") ON DELETE CASCADE,
   "permission_id" INTEGER NOT NULL REFERENCES "permissions"("id") ON DELETE CASCADE,
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS "role_permissions" (
   PRIMARY KEY ("role_id", "permission_id")
 );
 
--- ── کاربران ─────────────────────────────────────────────────
+-- ── Users ───────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "users" (
   "id"             SERIAL PRIMARY KEY,
   "full_name"      TEXT NOT NULL,
@@ -42,14 +43,14 @@ CREATE TABLE IF NOT EXISTS "users" (
   "updated_at"     TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- ── رابطه کاربر-نقش ─────────────────────────────────────────
+-- ── User-role join ──────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "user_roles" (
   "user_id" INTEGER NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
   "role_id" INTEGER NOT NULL REFERENCES "roles"("id") ON DELETE CASCADE,
   PRIMARY KEY ("user_id", "role_id")
 );
 
--- ── کدهای یک‌بارمصرف پیامکی ─────────────────────────────────
+-- ── SMS one-time passcodes ─────────────────────────────────
 CREATE TABLE IF NOT EXISTS "otp_codes" (
   "id"           SERIAL PRIMARY KEY,
   "phone"        TEXT NOT NULL,
@@ -62,7 +63,7 @@ CREATE TABLE IF NOT EXISTS "otp_codes" (
 );
 CREATE INDEX IF NOT EXISTS "otp_codes_phone_idx" ON "otp_codes"("phone");
 
--- ── لاگ رویدادها ────────────────────────────────────────────
+-- ── Audit log ──────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "audit_logs" (
   "id"         SERIAL PRIMARY KEY,
   "user_id"    INTEGER REFERENCES "users"("id") ON DELETE SET NULL,
@@ -77,7 +78,7 @@ CREATE TABLE IF NOT EXISTS "audit_logs" (
 CREATE INDEX IF NOT EXISTS "audit_logs_created_at_idx" ON "audit_logs"("created_at");
 CREATE INDEX IF NOT EXISTS "audit_logs_user_id_idx" ON "audit_logs"("user_id");
 
--- ── تنظیمات سیستم ───────────────────────────────────────────
+-- ── System settings ────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "settings" (
   "id"         SERIAL PRIMARY KEY,
   "key"        TEXT NOT NULL UNIQUE,
@@ -86,7 +87,7 @@ CREATE TABLE IF NOT EXISTS "settings" (
   "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- ── توکن‌های تازه‌سازی ──────────────────────────────────────
+-- ── Refresh tokens ─────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "refresh_tokens" (
   "id"         SERIAL PRIMARY KEY,
   "user_id"    INTEGER NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
@@ -97,7 +98,7 @@ CREATE TABLE IF NOT EXISTS "refresh_tokens" (
 );
 CREATE INDEX IF NOT EXISTS "refresh_tokens_user_id_idx" ON "refresh_tokens"("user_id");
 
--- ══ داده‌های اولیه RBAC ═════════════════════════════════════
+-- ══ RBAC seed data ════════════════════════════════════════
 
 INSERT INTO "roles" ("name", "name_fa", "description", "is_system") VALUES
   ('SUPER_ADMIN', 'سوپر ادمین', 'دسترسی کامل به همه بخش‌ها', true),
@@ -116,20 +117,20 @@ INSERT INTO "permissions" ("name", "category", "description") VALUES
   ('reports.export',   'reports',   'خروجی گرفتن گزارش‌ها')
 ON CONFLICT ("name") DO NOTHING;
 
--- پرمیشن‌های سوپر ادمین (همه)
+-- Super admin: all permissions
 INSERT INTO "role_permissions" ("role_id", "permission_id")
 SELECT r.id, p.id FROM "roles" r CROSS JOIN "permissions" p
 WHERE r.name = 'SUPER_ADMIN'
 ON CONFLICT DO NOTHING;
 
--- پرمیشن‌های اپراتور
+-- Operator permissions
 INSERT INTO "role_permissions" ("role_id", "permission_id")
 SELECT r.id, p.id FROM "roles" r JOIN "permissions" p
   ON p.name IN ('users.manage', 'courses.manage', 'courses.view', 'exams.manage', 'attendance.view', 'reports.export')
 WHERE r.name = 'ADMIN'
 ON CONFLICT DO NOTHING;
 
--- ══ فاز ۲: دوره‌ها و شرکت‌کنندگان ══════════════════════════
+-- ══ Phase 2: courses and participants ══════════════════════
 
 CREATE TABLE IF NOT EXISTS "courses" (
   "id"          SERIAL PRIMARY KEY,
