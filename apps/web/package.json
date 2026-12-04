@@ -2,7 +2,7 @@
   "name": "@pluglms/web",
   "version": "0.1.0-alpha.1",
   "private": true,
-  "description": "PlugLMS — فرانت‌اند React (فارسی/RTL)",
+  "description": "PlugLMS — React front-end (Persian/RTL)",
   "type": "module",
   "scripts": {
     "build": "tsc -b && vite build",
