@@ -2,14 +2,14 @@
 FROM node:20-alpine AS build
 WORKDIR /app
 
-# ابتدا مانیفست‌ها برای لایه کش؛ (lockfile کامیت نشده، پس از کش npm استفاده نمی‌کنیم)
+# Manifests first for the layer cache (lockfile is not committed, so no npm cache is used)
 COPY package.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/web/package.json apps/web/
 COPY tsconfig.base.json ./
 RUN npm install
 
-# سپس سورس‌ها و بیلد
+# Then sources and build
 COPY packages/shared packages/shared
 COPY apps/web apps/web
 RUN npm run build -w @pluglms/shared && npm run build -w @pluglms/web
