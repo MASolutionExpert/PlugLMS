@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+# When several commits land in quick succession, only the newest commit needs a
+# full run. Cancel any in-progress run for the same branch so rapid pushes do not
+# stack up a wall of stale, superseded runs.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -17,7 +24,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      # No npm cache: the lockfile is not committed, so a cached lock lookup would fail
+      # The lockfile is intentionally not committed (it exceeds the API commit limit),
+      # so a cached lock lookup would fail. Resolve dependencies from package.json ranges.
       - name: Install dependencies
         run: npm install
       - name: Validate Prisma schema
