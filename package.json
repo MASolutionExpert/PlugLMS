@@ -1,0 +1,18 @@
+{
+  "name": "pluglms",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "description": "PlugLMS — سامانه آموزش سازمانی (NestJS + React + PostgreSQL + PlugNmeet)",
+  "license": "MIT",
+  "workspaces": ["packages/*", "apps/*"],
+  "engines": { "node": ">=20.0.0" },
+  "scripts": {
+    "build": "npm run build -w @pluglms/shared && npm run build -w @pluglms/server && npm run build -w @pluglms/web",
+    "build:shared": "npm run build -w @pluglms/shared",
+    "build:server": "npm run build -w @pluglms/server",
+    "build:web": "npm run build -w @pluglms/web",
+    "test": "npm run test -w @pluglms/shared && npm run test -w @pluglms/server",
+    "db:migrate": "npm run db:migrate -w @pluglms/server",
+    "db:deploy": "npm run db:deploy -w @pluglms/server",
+    "db:seed": "npm run db:seed -w @pluglms/server"\  }
+}

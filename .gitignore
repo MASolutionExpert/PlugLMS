@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Builds
+dist/
+build/
+*.tsbuildinfo
+
+# Prisma
+apps/server/prisma/*.db
+
+# Environment / secrets — هرگز کامیت نشوند
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs & OS
+logs/
+*.log
+.DS_Store
+Thumbs.db
+
+# Test artifacts
+coverage/
+
+# Editor
+.idea/
+.vscode/
