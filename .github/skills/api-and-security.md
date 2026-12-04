@@ -50,4 +50,4 @@
 
 - Guarded + permission-checked + validated DTO + real DB logic + audit log where it changes state.
 - Build, typecheck, and existing unit tests green.
-- New logic that is unit-testable has a spec (see `testing` skill).
+- New logic that is unit-testable has a spec in the same folder (`*.spec.ts`).
