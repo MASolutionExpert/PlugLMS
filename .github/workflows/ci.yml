@@ -14,9 +14,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      # بدون lockfile کامیت‌شده از کش npm استفاده نمی‌کنیم تا «lock file not found» رخ ندهد
+      # No npm cache: the lockfile is not committed, so a cached lock lookup would fail
       - name: Install dependencies
         run: npm install
+      - name: Validate Prisma schema
+        run: npx prisma validate --schema apps/server/prisma/schema.prisma
       - name: Build shared
         run: npm run build:shared
       - name: Build server
