@@ -7,7 +7,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
   async onModuleInit() {
     await this.$connect();
-    this.logger.log('اتصال به PostgreSQL برقرار شد');
+    this.logger.log('Connected to PostgreSQL');
   }
 
   async onModuleDestroy() {
