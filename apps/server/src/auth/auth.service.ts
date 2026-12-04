@@ -29,18 +29,18 @@ export class AuthService {
     private readonly sms: SmsService,
   ) {}
 
-  // ── ورود با OTP پیامکی (کاربر) ──────────────────────────────────
+  // ── SMS OTP login (participant) ─────────────────────────────
 
-  /** ارسال کد تأیید به شماره (فقط برای کاربران دارای نقش PARTICIPANT فعال) */
+  /** Send a verification code to the phone (only for active PARTICIPANT users) */
   async requestOtp(phoneRaw: string) {
     const phone = normalizePhone(phoneRaw);
     if (!isValidIranMobile(phone)) throw new BadRequestException('شماره موبایل نامعتبر است');
 
-    // کاربر باید وجود داشته و فعال باشد
+    // The user must exist and be active
     const user = await this.prisma.user.findUnique({ where: { phone } });
     if (!user || !user.isActive) throw new BadRequestException('این شماره در سامانه ثبت نشده است');
 
-    // محدودیت نرخ ارسال: حداکثر OTP_RATE_MAX کد در پنجره زمانی
+    // Send-rate limit: at most OTP_RATE_MAX codes per time window
     const since = new Date(Date.now() - OTP_RATE_WINDOW_SEC * 1000);
     const recent = await this.prisma.otpCode.count({
       where: { phone, createdAt: { gte: since } },
@@ -49,7 +49,7 @@ export class AuthService {
       throw new ConflictException('تعداد درخواست بیش از حد مجاز؛ کمی بعد دوباره تلاش کنید');
     }
 
-    // تأخیر بین دو ارسال
+    // Delay between two sends
     const last = await this.prisma.otpCode.findFirst({
       where: { phone },
       orderBy: { createdAt: 'desc' },
@@ -58,7 +58,7 @@ export class AuthService {
       throw new ConflictException('برای ارسال مجدد کمی صبر کنید');
     }
 
-    // تولید کد ۶ رقمی
+    // Generate a 6-digit code
     const code = String(randomInt(100000, 999999));
     await this.prisma.otpCode.create({
       data: {
@@ -71,13 +71,13 @@ export class AuthService {
 
     const result = await this.sms.sendOtp(phone, code);
     if (!result.success) {
-      this.logger.error(`ارسال OTP به ${phone} ناموفق: ${result.error}`);
+      this.logger.error(`OTP delivery to ${phone} failed: ${result.error}`);
       throw new BadRequestException('ارسال پیامک ناموفق بود؛ دوباره تلاش کنید');
     }
     return { sent: true, expiresIn: OTP_TTL_SEC };
   }
 
-  /** تأیید کد و صدور توکن‌ها */
+  /** Verify the code and issue tokens */
   async verifyOtp(phoneRaw: string, code: string) {
     const phone = normalizePhone(phoneRaw);
     if (!isValidIranMobile(phone)) throw new BadRequestException('شماره موبایل نامعتبر است');
@@ -115,7 +115,7 @@ export class AuthService {
     return this.issueTokens(user.id, phone);
   }
 
-  // ── ورود با نام کاربری/رمز (اپراتور و سوپر ادمین) ───────────────
+  // ── Username/password login (operator and super admin) ─────
 
   async loginWithPassword(username: string, password: string) {
     const user = await this.prisma.user.findFirst({
@@ -131,7 +131,7 @@ export class AuthService {
     return this.issueTokens(user.id, user.phone);
   }
 
-  // ── صدور و تازه‌سازی توکن ──────────────────────────────────
+  // ── Issue and refresh tokens ──────────────────────────────
 
   private async issueTokens(userId: number, phone: string) {
     const user = await this.prisma.user.findUnique({
@@ -162,7 +162,7 @@ export class AuthService {
       { secret: process.env.JWT_REFRESH_SECRET, expiresIn: '30d' },
     );
 
-    // ذخیره هش refresh token برای امکان revoke
+    // Store the refresh token hash so it can be revoked
     await this.prisma.refreshToken.create({
       data: {
         userId: user.id,
@@ -207,7 +207,7 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
     if (!user || !user.isActive) throw new UnauthorizedException('حساب فعال نیست');
 
-    // چرخش توکن: لغو قدیمی و صدور جدید
+    // Token rotation: revoke the old one and issue a new one
     await this.prisma.refreshToken.update({
       where: { id: stored.id },
       data: { revokedAt: new Date() },
