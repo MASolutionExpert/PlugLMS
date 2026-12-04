@@ -1,0 +1,21 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { SmsProvider, SmsSendResult } from './sms-provider.interface';
+
+/**
+ * درایور پیامک کنسول — برای محیط توسعه.
+ * کد OTP در لاگ سرور چاپ می‌شود و پیامک واقعی ارسال نمی‌شود.
+ */
+@Injectable()
+export class ConsoleSmsProvider implements SmsProvider {
+  private readonly logger = new Logger('SMS[console]');
+
+  async sendOtp(phone: string, code: string): Promise<SmsSendResult> {
+    this.logger.log(`📲 کد تأیید برای ${phone}: ${code}`);
+    return { success: true, messageId: 'console' };
+  }
+
+  async send(phone: string, text: string): Promise<SmsSendResult> {
+    this.logger.log(`📲 پیام به ${phone}: ${text}`);
+    return { success: true, messageId: 'console' };
+  }
+}
