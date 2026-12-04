@@ -2,7 +2,7 @@
   "name": "pluglms",
   "version": "0.1.0-alpha.1",
   "private": true,
-  "description": "PlugLMS — سامانه آموزش سازمانی (NestJS + React + PostgreSQL + PlugNmeet)",
+  "description": "PlugLMS — organizational training platform (NestJS + React + PostgreSQL + PlugNmeet)",
   "license": "MIT",
   "workspaces": [
     "packages/*",
