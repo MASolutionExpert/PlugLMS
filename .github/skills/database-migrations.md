@@ -1,0 +1,100 @@
+# Skill: database-migrations
+
+**Scope:** every change to the Prisma schema, a migration, seed data, or any DB-touching query in
+`apps/server`. PostgreSQL + Prisma only (project charter, section 2).
+
+Read this skill in full before touching the database layer. It exists because the database is the
+highest-risk, hardest-to-reverse part of the system. The charter rules for this are in
+`PROJECT_RULES.md` section 7; this skill is the operational playbook that implements them. The
+repo-wide Definition of Done is in section 6 of the charter.
+
+## Golden rules (never break)
+
+1. `schema.prisma` is the single source of truth. No hand-applied SQL. No direct DB edits.
+2. Migrations are append-only history. **Never** edit, delete, or renumber an already-applied
+   migration. Corrections are new forward migrations.
+3. Timestamps of migration folders are a sort key: new > all existing, ≈ now. No future dates, no
+   reuse. A future-dated folder breaks ordering on the server.
+4. Prefer additive over destructive. Drops/narrowing need owner approval and a forward plan.
+5. Seeds are idempotent and contain data only — never schema creation.
+
+## Recipe: adding/changing the schema
+
+```bash
+cd apps/server
+# 1. Edit prisma/schema.prisma
+# 2. Regenerate client so TS sees the new types
+npm run db:generate
+# 3. Create a migration against a local/dev Postgres (needs DATABASE_URL)
+npm run db:migrate -- --name <short_snake_case_change>
+# 4. READ the generated migration.sql. Confirm it matches intent and has no surprise DROPs.
+# 5. Build + typecheck
+npm run build
+```
+
+Then verify on a **clean** database before release (see Verification below).
+
+## Migration SQL hygiene
+
+- The first (init) migration may use `CREATE TABLE IF NOT EXISTS` because it must tolerate a
+  pre-existing partial DB.
+- **All later migrations must NOT** use `IF NOT EXISTS` / `IF EXISTS`. A later migration must fail
+  loudly if its expected starting state is missing — silently skipping hides real drift.
+- One logical change per migration. Small, reviewable diffs.
+- Keep the SQL and the `schema.prisma` model perfectly in sync: every `@@unique`, `@@index`,
+  `@@id`, and `@map` in the schema must be reflected in the SQL, and vice versa.
+
+## Relations & integrity (common failure)
+
+- Every `@relation` must have `fields` that are real, constrained columns.
+- Prisma requires FK target columns to be `@unique`. A relation whose `fields`/`references`
+  cardinality does not match (e.g. `fields: [phone]` pointing at a non-unique column) breaks
+  `prisma generate` with a cardinality error. Fix immediately; CI enforces this via the migration
+  check.
+- Choose `onDelete` deliberately (`Cascade` / `SetNull` / `Restrict`) and note the intent with a
+  short English comment.
+
+## Destructive-change ladder
+
+- **Add** column/table/index → generally safe; make new columns nullable or defaulted.
+- **Rename** → two releases: (1) add new column, backfill idempotently, dual-write; (2) drop old
+  column after owner confirms. Never rename-and-drop in one migration.
+- **Drop / narrow type** → owner approval + a migration that preserves data. If data cannot be
+  preserved, say so explicitly in the release notes.
+
+## Indexes & constraints
+
+- Index every FK; index hot-path `WHERE` / `ORDER BY` / `JOIN` columns.
+- Unique constraints for natural keys (`phone`, `username`, `email`, setting `key`).
+- Composite unique/index declared in both `schema.prisma` and the SQL.
+
+## Seeding
+
+- `upsert` on natural keys; never blind `create`. Second run must be a no-op.
+- If a migration adds a table needing default rows, the **seed** provides them, not the migration.
+- Never create tables in the seed.
+
+## Container startup contract
+
+`apps/server/entrypoint.sh` runs with `set -eu`:
+`prisma migrate deploy` → `node prisma/seed.js` → `node dist/main.js`.
+Any failure aborts boot (fail-fast) rather than serving a broken instance. Do not weaken this.
+
+## Verification (do this before any release that changes schema)
+
+Validate on **real PostgreSQL**, not by eyeballing SQL:
+
+- Easiest locally (no Docker needed): the `embedded-postgres` npm package on a throwaway port.
+- Or a Docker Postgres container.
+- Steps:
+  1. `prisma migrate deploy` against the fresh DB → must succeed from zero.
+  2. Run the seed twice → second run must be a no-op with no errors.
+  3. `prisma migrate deploy` again → must report no pending migrations.
+- CI runs the migration-consistency check on every push; a red migration check blocks release.
+
+## Definition of done for a DB change
+
+- `schema.prisma` updated; migration SQL reviewed; client regenerated; build + typecheck green.
+- Verified on a clean PostgreSQL (migrate from zero + idempotent seed).
+- Migration ordering correct; no applied migration was edited.
+- New indexes/constraints present; relations validated.
