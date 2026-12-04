@@ -3,8 +3,8 @@ import axios from 'axios';
 import { SmsProvider, SmsSendResult } from './sms-provider.interface';
 
 /**
- * درایور پیامک Kavenegar — ارسال واقعی OTP از طریق REST API رسمی.
- * مستندات: https://kavenegar.com/rest.html
+ * Kavenegar SMS driver — sends real OTP messages through the official REST API.
+ * Docs: https://kavenegar.com/rest.html
  */
 @Injectable()
 export class KavenegarProvider implements SmsProvider {
@@ -31,8 +31,8 @@ export class KavenegarProvider implements SmsProvider {
       const entries = res.data?.return?.message?.[0];
       return { success: true, messageId: String(entries ?? 'unknown') };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'خطای ناشناخته';
-      this.logger.error(`خطا در ارسال پیامک به ${phone}: ${msg}`);
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      this.logger.error(`Failed to send SMS to ${phone}: ${msg}`);
       return { success: false, error: msg };
     }
   }
