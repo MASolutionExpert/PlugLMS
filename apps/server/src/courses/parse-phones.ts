@@ -8,7 +8,7 @@ import { normalizePhone } from '@pluglms/shared';
 export function parsePhones(input: { phones?: string; phoneList?: string[] }): string[] {
   const raw: string[] = [];
   if (input.phoneList) raw.push(...input.phoneList);
-  if (input.phones) raw.push(...String(input.phones).split(/[,.\n\r;]+/));
+  if (input.phones) raw.push(...String(input.phones).split(/[,\n\r;]+/));
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of raw) {
