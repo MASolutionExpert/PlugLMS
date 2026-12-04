@@ -1,13 +1,13 @@
-// PlugLMS — seed داده‌های اولیه
-// ساخت نقش‌ها/پرمیشن‌های پایه و سوپر ادمین اولیه.
-// توجه: ساخت جداول از عهده prisma migrate deploy برمی‌آید (فایل migration.sql)؛
-// این اسکریپت فقط داده‌های اولیه را وارد می‌کند و idempotent است.
+// PlugLMS — initial data seed
+// Creates base roles/permissions and the first super admin.
+// NOTE: table creation is handled by `prisma migrate deploy` (migration.sql);
+// this script only inserts initial data and is idempotent (safe to run repeatedly).
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
 
 const prisma = new PrismaClient();
 
-// نرمال‌سازی شماره موبایل ایران — شکل دیتابیس بدون صفر (9xxxxxxxxx)
+// Normalize an Iranian mobile number to the DB shape (no leading zero — 9xxxxxxxxx).
 function normalizePhone(input) {
   if (!input) return '';
   const fa = '۰۱۲۳۴۵۶۷۸۹';
@@ -23,6 +23,8 @@ function normalizePhone(input) {
   return s;
 }
 
+// Data values below (nameFa / description / fullName) are user-facing and stay Persian
+// because they render inside the UI. Code comments and log messages are English.
 const ROLES = [
   { name: 'SUPER_ADMIN', nameFa: 'سوپر ادمین', description: 'دسترسی کامل به همه بخش‌ها' },
   { name: 'ADMIN', nameFa: 'اپراتور', description: 'مدیریت دوره‌ها، آزمون‌ها، حضور و گزارش‌ها' },
@@ -81,7 +83,7 @@ async function seedRbac() {
       });
     }
   }
-  console.log('[seed] نقش‌ها و پرمیشن‌های پایه آماده شد.');
+  console.log('[seed] Base roles and permissions are ready.');
 }
 
 async function createSuperAdmin() {
@@ -93,7 +95,7 @@ async function createSuperAdmin() {
     where: { roles: { some: { role: { name: 'SUPER_ADMIN' } } } },
   });
   if (existing) {
-    console.log('[seed] سوپر ادمین از قبل موجود است؛ رد شد.');
+    console.log('[seed] Super admin already exists; skipping.');
     return;
   }
 
@@ -105,7 +107,7 @@ async function createSuperAdmin() {
   const passwordHash = password ? await bcrypt.hash(password, 10) : null;
   const user = await prisma.user.create({
     data: {
-      fullName: 'سوپر ادمین',
+      fullName: 'سوپر ادمین', // user-facing, shown in the UI
       phone: dbPhone,
       username,
       password: passwordHash,
@@ -114,18 +116,18 @@ async function createSuperAdmin() {
     },
   });
 
-  console.log(`[seed] سوپر ادمین ساخته شد (شناسه: ${user.id}، نام کاربری: ${username}).`);
+  console.log(`[seed] Super admin created (id: ${user.id}, username: ${username}).`);
 }
 
 async function main() {
   await seedRbac();
   await createSuperAdmin();
-  console.log('[seed] تکمیل شد.');
+  console.log('[seed] Done.');
 }
 
 main()
   .catch((e) => {
-    console.error('[seed] خطا:', e);
+    console.error('[seed] Error:', e);
     process.exitCode = 1;
   })
   .finally(() => prisma.$disconnect());
