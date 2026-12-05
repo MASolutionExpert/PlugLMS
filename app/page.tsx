@@ -1,21 +1,38 @@
 'use client';
 
 import { useState } from 'react';
-import { Card, Tabs, Input, Button, message, Typography, Space } from 'antd';
-import { PhoneOutlined, UserOutlined, LockOutlined } from '@ant-design/icons';
+import { Button, Card, Input, Space, Tabs, Typography, message } from 'antd';
+import { LockOutlined, PhoneOutlined, UserOutlined } from '@ant-design/icons';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api-client';
+import { saveSession, type Session } from '@/lib/session';
 
 const { Title, Text } = Typography;
+
+function apiErrorMessage(error: unknown, fallback: string): string {
+  return (error as { response?: { data?: { error?: string } } })?.response?.data?.error || fallback;
+}
 
 export default function LoginPage() {
   const router = useRouter();
   const [tab, setTab] = useState('otp');
+
   const [phone, setPhone] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [code, setCode] = useState('');
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
+
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  const finishLogin = (session: Session) => {
+    saveSession(session);
+    const isOperator = session.user.roles.some((role) => role === 'SUPER_ADMIN' || role === 'ADMIN');
+    message.success('خوش آمدید');
+    router.push(isOperator ? '/dashboard' : '/my');
+  };
 
   const requestOtp = async () => {
     if (!phone || phone.length < 10) {
@@ -27,8 +44,8 @@ export default function LoginPage() {
       await api.post('/api/auth/otp', { phone });
       message.success('کد تأیید ارسال شد');
       setOtpSent(true);
-    } catch (e: any) {
-      message.error(e?.response?.data?.error || 'ارسال کد ناموفق بود');
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'ارسال کد ناموفق بود'));
     } finally {
       setSending(false);
     }
@@ -41,20 +58,14 @@ export default function LoginPage() {
     }
     setVerifying(true);
     try {
-      const { data } = await api.post('/api/auth/verify', { phone, code });
-      localStorage.setItem('pluglms_token', data.accessToken);
-      message.success('خوش آمدید');
-      router.push('/dashboard');
-    } catch (e: any) {
-      message.error(e?.response?.data?.error || 'کد نادرست است');
+      const { data } = await api.post<Session>('/api/auth/verify', { phone, code });
+      finishLogin(data);
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'کد نادرست است'));
     } finally {
       setVerifying(false);
     }
   };
-
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [loggingIn, setLoggingIn] = useState(false);
 
   const loginWithPassword = async () => {
     if (!username || !password) {
@@ -63,12 +74,10 @@ export default function LoginPage() {
     }
     setLoggingIn(true);
     try {
-      const { data } = await api.post('/api/auth/login', { username, password });
-      localStorage.setItem('pluglms_token', data.accessToken);
-      message.success('خوش آمدید');
-      router.push('/dashboard');
-    } catch (e: any) {
-      message.error(e?.response?.data?.error || 'ورود ناموفق بود');
+      const { data } = await api.post<Session>('/api/auth/login', { username, password });
+      finishLogin(data);
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'ورود ناموفق بود'));
     } finally {
       setLoggingIn(false);
     }
@@ -113,7 +122,7 @@ export default function LoginPage() {
                     prefix={<PhoneOutlined />}
                     placeholder="09xxxxxxxxx"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(event) => setPhone(event.target.value)}
                     dir="ltr"
                     disabled={otpSent}
                   />
@@ -128,7 +137,7 @@ export default function LoginPage() {
                         size="large"
                         placeholder="کد ۶ رقمی"
                         value={code}
-                        onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
                         maxLength={6}
                         dir="ltr"
                         style={{ textAlign: 'center', letterSpacing: 6, fontSize: 20 }}
@@ -137,7 +146,14 @@ export default function LoginPage() {
                       <Button type="primary" size="large" block loading={verifying} onClick={verifyOtp}>
                         تأیید و ورود
                       </Button>
-                      <Button type="link" onClick={() => { setOtpSent(false); setCode(''); }} style={{ padding: 0 }}>
+                      <Button
+                        type="link"
+                        style={{ padding: 0 }}
+                        onClick={() => {
+                          setOtpSent(false);
+                          setCode('');
+                        }}
+                      >
                         تغییر شماره
                       </Button>
                     </>
@@ -160,7 +176,7 @@ export default function LoginPage() {
                     prefix={<UserOutlined />}
                     placeholder="نام کاربری"
                     value={username}
-                    onChange={(e) => setUsername(e.target.value)}
+                    onChange={(event) => setUsername(event.target.value)}
                     dir="ltr"
                   />
                   <Input.Password
@@ -168,7 +184,7 @@ export default function LoginPage() {
                     prefix={<LockOutlined />}
                     placeholder="رمز عبور"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(event) => setPassword(event.target.value)}
                     onPressEnter={loginWithPassword}
                   />
                   <Button type="primary" size="large" block loading={loggingIn} onClick={loginWithPassword}>
