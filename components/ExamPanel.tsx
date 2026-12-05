@@ -39,7 +39,6 @@ function apiErrorMessage(error: unknown, fallback: string): string {
 interface QuestionFormValues {
   prompt: string; type: QuestionType; score: number; explanation?: string; reference?: string;
   options?: Array<{ label: string; isCorrect: boolean }>;
-  // True/false: the correct label ('درست' | 'غلط'); the two options are built from it.
   correctLabel?: string;
 }
 
@@ -115,7 +114,6 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
       payload.reference = values.reference;
       payload.options = [];
     } else if (values.type === 'true_false') {
-      // Exactly one of the two fixed options is marked correct.
       const correct = values.correctLabel === 'درست' ? 'درست' : 'غلط';
       payload.options = [
         { label: 'درست', isCorrect: correct === 'درست' },
@@ -251,3 +249,107 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
           <Table rowKey="id" columns={columns} dataSource={exam.questions} pagination={false} />
         )}
       </Space>
+
+      <Modal
+        title="سؤال جدید"
+        open={questionOpen}
+        onOk={addQuestion}
+        onCancel={() => setQuestionOpen(false)}
+        okText="افزودن سؤال"
+        cancelText="انصراف"
+        confirmLoading={savingQuestion}
+      >
+        <Form form={form} layout="vertical" initialValues={{ type: 'single', score: 10 }}>
+          <Form.Item
+            label="متن سؤال"
+            name="prompt"
+            rules={[{ required: true, message: 'متن سؤال را وارد کنید' }]}
+          >
+            <Input.TextArea rows={2} placeholder="متن سؤال را بنویسید" />
+          </Form.Item>
+          <Space size="middle" style={{ width: '100%' }}>
+            <Form.Item label="نوع سؤال" name="type" style={{ minWidth: 150 }}>
+              <Select
+                onChange={(value) => setSelectedType(value as QuestionType)}
+                options={[
+                  { value: 'single', label: 'تک‌گزینه‌ای' },
+                  { value: 'multiple', label: 'چندگزینه‌ای' },
+                  { value: 'true_false', label: 'درست/غلط' },
+                  { value: 'short_text', label: 'پاسخ کوتاه' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item
+              label="امتیاز"
+              name="score"
+              rules={[{ required: true, message: 'امتیاز را وارد کنید' }]}
+            >
+              <InputNumber min={0} max={1000} style={{ width: 120 }} />
+            </Form.Item>
+          </Space>
+
+          {selectedType === 'short_text' ? (
+            <Form.Item
+              label="پاسخ مرجع"
+              name="reference"
+              rules={[{ required: true, message: 'پاسخ مرجع را وارد کنید' }]}
+            >
+              <Input placeholder="پاسخ صحیح (مقایسه بدون حساسیت به بزرگی و کوچکی)" />
+            </Form.Item>
+          ) : selectedType === 'true_false' ? (
+            <Form.Item
+              label="گزینه صحیح"
+              name={['correctLabel']}
+              rules={[{ required: true, message: 'گزینه صحیح را انتخاب کنید' }]}
+            >
+              <Radio.Group
+                options={[
+                  { value: 'درست', label: 'درست' },
+                  { value: 'غلط', label: 'غلط' },
+                ]}
+              />
+            </Form.Item>
+          ) : (
+            <Form.List name="options" initialValue={[{ label: '' }, { label: '' }]}>
+              {(fields, { add, remove }) => (
+                <Space direction="vertical" style={{ width: '100%' }}>
+                  <Text type="secondary">
+                    {selectedType === 'multiple'
+                      ? 'گزینه‌های صحیح را علامت بزنید (چند گزینه مجاز است).'
+                      : 'فقط یک گزینه صحیح انتخاب کنید.'}
+                  </Text>
+                  {fields.map((field) => (
+                    <Space key={field.key} style={{ display: 'flex', width: '100%' }} align="center">
+                      <Form.Item
+                        name={[field.name, 'label']}
+                        rules={[{ required: true, message: 'متن گزینه را وارد کنید' }]}
+                        style={{ flex: 1, marginBottom: 0, minWidth: 260 }}
+                      >
+                        <Input placeholder={`گزینه ${field.name + 1}`} />
+                      </Form.Item>
+                      <Form.Item name={[field.name, 'isCorrect']} valuePropName="checked" style={{ marginBottom: 0 }}>
+                        <Radio>صحیح</Radio>
+                      </Form.Item>
+                      {fields.length > 2 && (
+                        <Button danger type="link" icon={<DeleteOutlined />} onClick={() => remove(field.name)} />
+                      )}
+                    </Space>
+                  ))}
+                  {fields.length < 6 && (
+                    <Button type="dashed" onClick={() => add({ label: '', isCorrect: false })} block>
+                      افزودن گزینه
+                    </Button>
+                  )}
+                </Space>
+              )}
+            </Form.List>
+          )}
+
+          <Form.Item label="توضیح (اختیاری)" name="explanation">
+            <Input.TextArea rows={2} placeholder="توضیحی که پس از تصحیح نشان داده می‌شود" />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </Card>
+  );
+}
