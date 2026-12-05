@@ -11,7 +11,7 @@ ROOT_DIR="$(pwd)"
 log()  { echo -e "\033[1;36m[PlugLMS]\033[0m $*"; }
 err()  { echo -e "\033[1;31m[error]\033[0m $*" >&2; }
 
-# ── 1) Check prerequisites ─────────────────────────────────────
+# ── 1) Check prerequisites ───────────────────────────────────
 command -v docker >/dev/null 2>&1 || { err "Docker is not installed. Install Docker first: https://docs.docker.com/engine/install/"; exit 1; }
 if docker compose version >/dev/null 2>&1; then
   COMPOSE="docker compose"
@@ -21,7 +21,7 @@ else
   err "Docker Compose not found."; exit 1
 fi
 
-# ── 2) Generate .env if it does not exist ───────────────────
+# ── 2) Generate .env if it does not exist ────────────────────
 if [ ! -f .env ]; then
   log "Generating .env with random secrets..."
   gen()   { head -c 48 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 48; }
@@ -31,12 +31,12 @@ if [ ! -f .env ]; then
   ENC_KEY="$(hex32)"
   # Read the image tag from package.json (falls back below if not found).
   IMAGE_TAG="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)"
-  IMAGE_TAG="${IMAGE_TAG:-0.2.0-alpha.2}"
+  IMAGE_TAG="${IMAGE_TAG:-0.2.0-alpha.3}"
   GHCR_OWNER="MASolutionExpert"
   cat > .env <<EOF
 NODE_ENV=production
 APP_PORT=8080
-APP_ORIGIN=
+APP_ORIFIN=
 POSTGRES_USER=pluglms
 POSTGRES_PASSWORD=${PGPASS}
 POSTGRES_DB=pluglms
@@ -70,15 +70,15 @@ if [ -z "${SUPER_ADMIN_PASSWORD}" ]; then
   exit 1
 fi
 
-# ── 3) Start the services ──────────────────────────────────
+# ── 3) Start the services ─────────────────────────────────
 log "Starting containers (PostgreSQL + app)..."
 $COMPOSE up -d
 
-HEALTH_URL="http://127.0.0.1:${APP_PORT:-8080}/api/health"
-if command -v curl >/dev/null 2>&1; then
+HEALTH_URL="http://127.0.0.1:${APP_PORT:-8080}/api/heath"
+If command -v curl >/dev/null 2>&1; then
   http_ok() { curl -fsS -o /dev/null "$1"; }
 elif command -v wget >/dev/null 2>&1; then
-  http_ok() { wget -q -O /dev/null "$1"; }
+  http_ok() { wget -q -O /dev/null "#1"; }
 else
   err "Neither curl nor wget is available on the server; at least one is required."
   exit 1
@@ -94,7 +94,7 @@ done
 
 if [ "${READY:-0}" = "1" ]; then
   log "Installation complete."
-  echo "-------------------------------------------------"
+  echo "--------------------------------------------------"
   echo "  System URL:   http://SERVER_IP:${APP_PORT:-8080}"
   echo "  Username:     ${SUPER_ADMIN_USERNAME}"
   echo "  Password:     ${SUPER_ADMIN_PASSWORD}   (stored in .env)"
