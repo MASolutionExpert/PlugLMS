@@ -10,3 +10,65 @@ import { getExamView } from '@/lib/exams';
 async function examOfCourse(courseId: number) {
   return prisma.exam.findUnique({ where: { courseId } });
 }
+
+/** Renumber remaining questions into gapless 0..n-1 order after a delete. */
+async function renumberQuestions(examId: number) {
+  const remaining = await prisma.examQuestion.findMany({
+    where: { examId },
+    orderBy: [{ position: 'asc' }, { id: 'asc' }],
+    select: { id: true, position: true },
+  });
+  for (const [index, q] of remaining.entries()) {
+    if (q.position !== index) {
+      await prisma.examQuestion.update({ where: { id: q.id }, data: { position: index } });
+    }
+  }
+}
+
+/** POST /api/courses/[id]/exam/questions — add a question (exams.manage) */
+export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
+  const guard = authorize(request, 'exams.manage');
+  if (!guard.ok) return guard.response;
+
+  const { id } = await context.params;
+  const courseId = Number(id);
+  if (!Number.isInteger(courseId) || courseId <= 0) return errorResponse('شناسه دوره نامعتبر است');
+
+  const exam = await examOfCourse(courseId);
+  if (!exam) return errorResponse('برای این دوره آزمونی ساخته نشده است', 404);
+
+  const parsed = parseBody(examQuestionSchema, await request.json().catch(() => null));
+  if (!parsed.ok) return errorResponse(parsed.message);
+
+  const count = await prisma.examQuestion.count({ where: { examId: exam.id } });
+  const created = await prisma.examQuestion.create({
+    data: {
+      examId: exam.id,
+      position: count,
+      prompt: parsed.data.prompt,
+      type: parsed.data.type,
+      score: parsed.data.score,
+      reference: parsed.data.type === 'short_text' ? parsed.data.reference ?? null : null,
+      explanation: parsed.data.explanation || null,
+      options: {
+        create: (parsed.data.options ?? []).map((option, index) => ({
+          label: option.label,
+          isCorrect: option.isCorrect,
+          position: index,
+        })),
+      },
+    },
+  });
+
+  await logAudit({
+    userId: guard.auth.sub,
+    action: 'create_exam_question',
+    entity: 'exam',
+    entityId: exam.id,
+    meta: { courseId, questionId: created.id, type: created.type },
+    ...requestMeta(request),
+  });
+
+  const view = await getExamView(courseId);
+  return NextResponse.json({ item: view }, { status: 201 });
+}
