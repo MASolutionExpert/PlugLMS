@@ -11,7 +11,8 @@ on:
         description: 'Commit message for the regenerated lockfile'
         required: false
         default: 'chore: regenerate package-lock.json'
-\permissions:
+
+permissions:
   contents: write
 
 jobs:
