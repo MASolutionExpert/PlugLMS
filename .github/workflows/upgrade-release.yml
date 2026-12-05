@@ -30,7 +30,7 @@ jobs:
       - name: Regenerate package-lock.json (no install scripts)
         run: |
           rm -f package-lock.json
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm install --package-lock-only --ignore-scripts --legacy-peer-deps --no-audit --no-fund
           echo "--- exit: $? ---"
           node -e "const l=require('./package-lock.json');const p=l.packages;const g=(k)=>p['node_modules/'+k]&&p['node_modules/'+k].version;console.log('next',g('next'));console.log('react',g('react'));console.log('prisma',g('prisma'));console.log('@prisma/client',g('@prisma/client'));console.log('@prisma/adapter-pg',g('@prisma/adapter-pg'));if(g('next')!=='16.5.0'||g('@prisma/adapter-pg')!=='7.10.1'){console.error('Unexpected versions');process.exit(1);}"
 
