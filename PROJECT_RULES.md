@@ -25,20 +25,28 @@ project owner and cannot be changed without their approval.
 ## 2) Fixed technical rules (changed only with owner approval)
 
 - **Database is PostgreSQL only.** No other ORM or engine, and no other database, may replace it.
-- **Front-end and back-end are both TypeScript** (npm-workspaces monorepo) so the project stays
-  unified with no cross-language glue:
-  - Back-end: NestJS + Prisma (modular, one module per domain)
-  - Front-end: React + Vite + Ant Design (Persian, RTL)
-  - Shared types: `packages/shared`
-- **The system is fully modular:** every feature is an independent back-end module + a front-end
-  page/component.
+- **The system is a single Next.js monolith.** Front-end and back-end are the *same* TypeScript
+  application — there is no separate API server and no workspace/packages split:
+  - **Framework:** Next.js 15 (App Router), React 18, Ant Design 5, TypeScript (strict).
+  - **Back-end:** Next.js route handlers under `app/api/**/route.ts`; shared server code (Prisma,
+    JWT, guards, SMS, PlugNmeet, settings) lives in `lib/`.
+  - **Front-end:** pages and layouts under `app/` (Persian, RTL), reusable client components in
+    `components/`.
+  - **Database access:** Prisma only (`@prisma/client`), schema in `prisma/schema.prisma`.
+  - **Request validation:** Zod schemas in `lib/validation.ts`; no unvalidated request body reaches
+    a query.
+  - **Deployment:** one container — the same process serves the UI and the API.
+- **The system is fully modular:** every feature is a domain (e.g. `auth`, `users`, `settings`,
+  `courses`) with its own route handlers, `lib/` modules and pages.
 - **RBAC from the root:** roles and permissions are table-driven; no endpoint may remain without a
-  Guard and a permission. Base roles: `SUPER_ADMIN`, `ADMIN` (operator), `PARTICIPANT` (user).
+  permission check (`authorize(...)` from `lib/auth-guard.ts`). Base roles: `SUPER_ADMIN`,
+  `ADMIN` (operator), `PARTICIPANT` (user). `SUPER_ADMIN` bypasses permission checks by design.
   Custom roles with any scope must be built on this same root.
 - **Participant login is via SMS OTP** verification. Operators and super admins log in with
   username/password.
 - **The webinar engine is PlugNmeet**; server-to-server connection uses the `API-KEY` and
-  `HASH-SIGNATURE` headers (HMAC-SHA256 of the request body with the Secret) per the official docs.
+  `HASH-SIGNATURE` headers (HMAC-SHA256 of the request body with the Secret) per the official docs,
+  against the `<server>/auth` base path.
 - The user interface is **Persian and RTL** (this is the only place Persian is allowed — see
   section 9).
 
@@ -65,23 +73,24 @@ project owner and cannot be changed without their approval.
   per phone number), resend button with delay.
 - All user-related queries are scoped by the id and role from the token; a raw id sent from the
   client is never accepted as proof of ownership.
-- All endpoint input is validated with `class-validator` (ValidationPipe with `whitelist` and
-  `transform`).
+- All endpoint input is validated with Zod (`lib/validation.ts`) before it reaches the database.
 - Phone numbers are normalized before storage (`+98`/`0098`/`9` → `09…`, Persian digits → Latin).
+- The settings API never returns a stored secret — only a "configured" flag.
 
 ## 5) Development phases — each phase starts and closes with owner approval
 
-- **Phase 1 — Foundation:** monorepo, install infrastructure (Docker/Compose/install script),
+- **Phase 1 — Foundation (built):** install infrastructure (Docker/Compose/install script),
   GitHub CI/CD, database schema (RBAC, users, OTP, settings, audit log), OTP login +
-  username/password login, JWT with refresh, the three panels (participant/operator/super admin),
-  user management, super-admin settings (SMS + PlugNmeet with real connection test), the PlugNmeet
-  client module and the SMS module with a real driver (Kavenegar + console for development).
-- **Phase 2 — Courses & participants:** course model, phone input (single / comma-separated /
-  columnar Excel import), a PlugNmeet webinar room per course, a participant link valid only for
-  defined phone numbers, participant dashboard with their courses and class entry.
-- **Phase 3 — Exam builder:** real exam engine (question, option, score, time, random order), exam
-  tab on the course page, initial exam inputs (phone + name), participation only for defined phone
-  numbers.
+  username/password login, JWT with refresh, user management, super-admin settings (SMS +
+  PlugNmeet with real connection test), the PlugNmeet client module and the SMS module with a real
+  driver (Kavenegar + console for development).
+- **Phase 2 — Courses & participants (built):** course model, participant import by phone
+  (single / comma-separated / pasted column), a PlugNmeet webinar room per course, a participant
+  link valid only for defined phone numbers, participant dashboard with their courses and class
+  entry, operator course page with per-participant join links.
+- **Phase 3 — Exam builder (next):** real exam engine (question, option, score, time, random
+  order), exam tab on the course page, initial exam inputs (phone + name), participation only for
+  defined phone numbers.
 - **Phase 4 — Attendance & reports:** attendance captured from webinar events by phone, exam
   scores, course report tab, real Excel export.
 - **Phase 5 — Cleanup & hardening:** security review, logs, optimization, final documentation,
@@ -103,7 +112,7 @@ lost, and that every schema change is reviewable and reversible.
 
 ### 7.1) Single source of truth
 
-- `apps/server/prisma/schema.prisma` is the **only** source of truth for the schema.
+- `prisma/schema.prisma` is the **only** source of truth for the schema.
 - Hand-written SQL must **never** be applied to a database directly; schema changes are made only
   through Prisma migrations.
 - After any `schema.prisma` change, run `prisma generate` and commit the regenerated client usage
@@ -113,7 +122,7 @@ lost, and that every schema change is reviewable and reversible.
 
 - Schema changes are captured with `prisma migrate dev --name <change_summary>` (local/dev, needs a
   reachable database) and applied to servers with `prisma migrate deploy` (production, no prompts).
-- Every migration lives in `apps/server/prisma/migrations/<timestamp>_<name>/migration.sql`.
+- Every migration lives in `prisma/migrations/<timestamp>_<name>/migration.sql`.
 - **Timestamp ordering:** a migration folder timestamp is a sort key. New migrations must be created
   with a timestamp **later** than all existing ones and roughly equal to "now". Never hand-write a
   migration with a future date, and never reuse/renumber an existing timestamp. If ordering is ever
@@ -151,9 +160,10 @@ lost, and that every schema change is reviewable and reversible.
   requires FK target columns to be `@unique` (for `fields` of equal cardinality). A relation whose
   `fields`/`references` cardinality does not match must be fixed immediately — it breaks
   `prisma generate`.
-- **CI must catch drift.** The CI pipeline runs a migration-consistency check so that a schema that
-  does not match its migrations, or an out-of-order/inconsistent migration set, fails the build
-  (see `.github/workflows/ci.yml`). No release may ship with a red migration check.
+- **The migration set must reproduce the schema exactly.** Before a release that touches the DB,
+  compare a fresh `prisma migrate deploy` result against `schema.prisma` (for example with
+  `prisma migrate diff --from-url <fresh-db> --to-schema-datamodel prisma/schema.prisma`); the diff
+  must be empty. No release may ship with a non-empty diff.
 
 ### 7.6) Seeding
 
@@ -163,13 +173,14 @@ lost, and that every schema change is reviewable and reversible.
   deploy`'s job exclusively.
 - Seed and migrations must stay in sync: if a migration adds a table that needs default rows, the
   seed (not the migration) provides those rows.
-- The container `entrypoint.sh` runs `migrate deploy → seed → start server` with `set -eu` so any
-  failure aborts startup (fail-fast) instead of booting a broken instance.
+- The container command runs `migrate deploy → seed → next start` with `sh -c` and fails fast on the
+  first non-zero exit, so any failure aborts startup instead of booting a broken instance.
 
 ### 7.7) Migration verification before release
 
 - Before publishing a release that changes the schema, verify on a **clean/fresh PostgreSQL** that
-  `prisma migrate deploy` succeeds from zero and that a second `seed` run is a no-op.
+  `prisma migrate deploy` succeeds from zero, that the schema diff is empty (7.5) and that a second
+  `seed` run is a no-op.
 - Prefer validating on real PostgreSQL (a container, or an embedded/temporary instance) rather than
   assuming the SQL is correct by inspection.
 
@@ -188,10 +199,10 @@ lost, and that every schema change is reviewable and reversible.
 ## 9) Product UI language (the one Persian zone)
 
 - The end-user application **must be fully Persian and right-to-left (RTL)**. This applies to:
-  `apps/web` pages and layouts, UI labels/buttons/placeholders, table headers, `Ant Design`
-  `ConfigProvider` locale, and the HTML `lang="fa" dir="rtl"` document.
+  `app/` pages and layouts, `components/` UI text, UI labels/buttons/placeholders, table headers,
+  `Ant Design` `ConfigProvider` locale, and the HTML `lang="fa" dir="rtl"` document.
 - **User-facing back-end strings are also Persian** because they are displayed in the UI: API
-  validation/error messages (e.g. OTP and login errors) and the SMS OTP message template. These
-  reach the end user, so they stay Persian.
-- Everything that is **not** shown to an end user (logs, internal logs messages, comments, docs,
-  CI, scripts) is English per section 8.
+  validation/error messages (e.g. OTP and login errors, settings and course errors) and the SMS OTP
+  message template. These reach the end user, so they stay Persian.
+- Everything that is **not** shown to an end user (logs, internal log messages, comments, docs, CI,
+  scripts) is English per section 8.
