@@ -17,7 +17,7 @@ model Role {
   description String?
   isSystem    Boolean         @default(false) @map("is_system") // base roles cannot be deleted
   createdAt   DateTime        @default(now()) @map("created_at")
-  updatedAt   DateTime        @updatedAt @map("updated_at")
+  updatedAt   DateTime        @default(now()) @updatedAt @map("updated_at")
 
   rolePermissions RolePermission[]
   userRoles       UserRole[]
@@ -60,7 +60,7 @@ model User {
   isActive    Boolean   @default(true) @map("is_active")
   lastLoginAt DateTime? @map("last_login_at")
   createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
 
   roles              UserRole[]
   otpCodes           OtpCode[]
@@ -130,7 +130,7 @@ model Setting {
   key       String   @unique
   value     String   @db.Text
   isSecret  Boolean  @default(false) @map("is_secret") // if true, the value is returned encrypted/masked by the API
-  updatedAt DateTime @updatedAt @map("updated_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@map("settings")
 }
@@ -152,7 +152,7 @@ model Course {
   endsAt          DateTime? @map("ends_at")
   createdBy       Int?      @map("created_by")
   createdAt       DateTime  @default(now()) @map("created_at")
-  updatedAt       DateTime  @updatedAt @map("updated_at")
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at")
 
   createdByUser User?                @relation("CourseCreator", fields: [createdBy], references: [id], onDelete: SetNull)
   participants  CourseParticipant[]

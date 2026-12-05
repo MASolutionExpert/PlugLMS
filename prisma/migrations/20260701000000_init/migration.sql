@@ -1,6 +1,15 @@
 -- PlugLMS — Initial migration (phase 1)
 -- Applied by `prisma migrate deploy` onto a fresh PostgreSQL.
 -- Data values below are user-facing and intentionally stay Persian (they render in the UI).
+--
+-- Prisma-parity notes (so `prisma migrate diff` stays empty, charter 7.5):
+--   * Foreign keys are declared with explicit `*_fkey` names and `ON DELETE ... ON UPDATE CASCADE`
+--     exactly as Prisma renders them from the schema. Inline `REFERENCES` would leave the FK
+--     name and update-rule at PostgreSQL defaults, which Prisma reports as drift.
+--   * `audit_logs.meta` is nullable (`Json?` in the schema) with a `'{}'` default.
+--
+-- The first (init) migration keeps `CREATE TABLE IF NOT EXISTS` to tolerate a pre-existing
+-- partial database; later migrations must not.
 
 -- ── RBAC: roles ─────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "roles" (
@@ -23,11 +32,13 @@ CREATE TABLE IF NOT EXISTS "permissions" (
 
 -- ── RBAC: role-permission join ──────────────────────────────
 CREATE TABLE IF NOT EXISTS "role_permissions" (
-  "role_id"       INTEGER NOT NULL REFERENCES "roles"("id") ON DELETE CASCADE,
-  "permission_id" INTEGER NOT NULL REFERENCES "permissions"("id") ON DELETE CASCADE,
+  "role_id"       INTEGER NOT NULL,
+  "permission_id" INTEGER NOT NULL,
   "created_at"    TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY ("role_id", "permission_id")
 );
+ALTER TABLE "role_permissions" ADD CONSTRAINT "role_permissions_role_id_fkey"       FOREIGN KEY ("role_id")       REFERENCES "roles"("id")       ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "role_permissions" ADD CONSTRAINT "role_permissions_permission_id_fkey" FOREIGN KEY ("permission_id") REFERENCES "permissions"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- ── Users ───────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "users" (
@@ -45,12 +56,15 @@ CREATE TABLE IF NOT EXISTS "users" (
 
 -- ── User-role join ──────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "user_roles" (
-  "user_id" INTEGER NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
-  "role_id" INTEGER NOT NULL REFERENCES "roles"("id") ON DELETE CASCADE,
+  "user_id" INTEGER NOT NULL,
+  "role_id" INTEGER NOT NULL,
   PRIMARY KEY ("user_id", "role_id")
 );
+ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- ── SMS one-time passcodes ─────────────────────────────────
+-- `phone` references the unique `users.phone` (one-to-one, matching the schema relation).
 CREATE TABLE IF NOT EXISTS "otp_codes" (
   "id"           SERIAL PRIMARY KEY,
   "phone"        TEXT NOT NULL,
@@ -62,21 +76,23 @@ CREATE TABLE IF NOT EXISTS "otp_codes" (
   "created_at"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS "otp_codes_phone_idx" ON "otp_codes"("phone");
+ALTER TABLE "otp_codes" ADD CONSTRAINT "otp_codes_phone_fkey" FOREIGN KEY ("phone") REFERENCES "users"("phone") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- ── Audit log ──────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "audit_logs" (
   "id"         SERIAL PRIMARY KEY,
-  "user_id"    INTEGER REFERENCES "users"("id") ON DELETE SET NULL,
+  "user_id"    INTEGER,
   "action"     TEXT NOT NULL,
   "entity"     TEXT,
   "entity_id"  INTEGER,
   "ip"         TEXT,
   "user_agent" TEXT,
-  "meta"       JSONB NOT NULL DEFAULT '{}',
+  "meta"       JSONB DEFAULT '{}',
   "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS "audit_logs_created_at_idx" ON "audit_logs"("created_at");
 CREATE INDEX IF NOT EXISTS "audit_logs_user_id_idx" ON "audit_logs"("user_id");
+ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- ── System settings ────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "settings" (
@@ -90,13 +106,14 @@ CREATE TABLE IF NOT EXISTS "settings" (
 -- ── Refresh tokens ─────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "refresh_tokens" (
   "id"         SERIAL PRIMARY KEY,
-  "user_id"    INTEGER NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "user_id"    INTEGER NOT NULL,
   "token_hash" TEXT NOT NULL UNIQUE,
   "expires_at" TIMESTAMP(3) NOT NULL,
   "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "revoked_at" TIMESTAMP(3)
 );
 CREATE INDEX IF NOT EXISTS "refresh_tokens_user_id_idx" ON "refresh_tokens"("user_id");
+ALTER TABLE "refresh_tokens" ADD CONSTRAINT "refresh_tokens_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- ══ RBAC seed data ════════════════════════════════════════
 
@@ -138,14 +155,17 @@ CREATE TABLE IF NOT EXISTS "courses" (
   "description" TEXT,
   "status"      TEXT NOT NULL DEFAULT 'draft',
   "room_id"     TEXT UNIQUE,
-  "created_by"  INTEGER REFERENCES "users"("id") ON DELETE SET NULL,
+  "created_by"  INTEGER,
   "created_at"  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updated_at"  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE "courses" ADD CONSTRAINT "courses_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 CREATE TABLE IF NOT EXISTS "course_participants" (
-  "course_id"  INTEGER NOT NULL REFERENCES "courses"("id") ON DELETE CASCADE,
-  "user_id"    INTEGER NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "course_id"  INTEGER NOT NULL,
+  "user_id"    INTEGER NOT NULL,
   "added_at"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY ("course_id", "user_id")
 );
+ALTER TABLE "course_participants" ADD CONSTRAINT "course_participants_course_id_fkey" FOREIGN KEY ("course_id") REFERENCES "courses"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "course_participants" ADD CONSTRAINT "course_participants_user_id_fkey"   FOREIGN KEY ("user_id")   REFERENCES "users"("id")   ON DELETE CASCADE ON UPDATE CASCADE;

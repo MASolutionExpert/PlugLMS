@@ -12,9 +12,11 @@ ALTER TABLE "courses" ADD COLUMN     "ends_at"          TIMESTAMP(3);
 CREATE INDEX "courses_status_idx" ON "courses"("status");
 
 -- ── per-phone access links ──────────────────────────────────
+-- FK is declared with an explicit name and ON UPDATE CASCADE to match Prisma's rendering
+-- (inline REFERENCES would leave the name/update-rule at PostgreSQL defaults = drift).
 CREATE TABLE "course_access_tokens" (
   "id"         SERIAL PRIMARY KEY,
-  "course_id"  INTEGER NOT NULL REFERENCES "courses"("id") ON DELETE CASCADE,
+  "course_id"  INTEGER NOT NULL,
   "phone"      TEXT NOT NULL,
   "token"      TEXT NOT NULL UNIQUE,
   "expires_at" TIMESTAMP(3),
@@ -22,6 +24,7 @@ CREATE TABLE "course_access_tokens" (
   "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "course_access_tokens_course_id_phone_key" UNIQUE ("course_id", "phone")
 );
+ALTER TABLE "course_access_tokens" ADD CONSTRAINT "course_access_tokens_course_id_fkey" FOREIGN KEY ("course_id") REFERENCES "courses"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 CREATE INDEX "course_access_tokens_phone_idx" ON "course_access_tokens"("phone");
 
 -- ══ Phase 2 permission seed (idempotent) ══════════════════
