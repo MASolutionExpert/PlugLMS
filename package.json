@@ -46,9 +46,9 @@
     "prisma": "7.10.1",
     "ts-jest": "29.4.15",
     "typescript": "5.9.3"
-  }
+  },
   "allowScripts": {
-    "prisma@C.7.10.1": true,
+    "prisma@7.10.1": true,
     "@prisma/engines@7.10.1": true,
     "@parcel/watcher@2.6.0": true
   }
