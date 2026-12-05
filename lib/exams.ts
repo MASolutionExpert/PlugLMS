@@ -18,20 +18,6 @@ import {
   shuffleIndices,
 } from './exam';
 
-export const EXAM_STATUSES = ['draft', 'scheduled', 'open'] as const;
-export type ExamStatus = (typeof EXAM_STATUSES)[number];
-
-export function isExamStatus(value: unknown): value is ExamStatus {
-  return typeof value === 'string' && (EXAM_STATUSES as readonly string[]).includes(value);
-}
-
-/** Label shown next to the status tag (user-facing). */
-export const EXAM_STATUS_LABEL: Record<ExamStatus, string> = {
-  draft: 'پیش‌نویس',
-  scheduled: 'زمان‌بندی‌شده',
-  open: 'فعال',
-};
-
 export interface ExamQuestionOptionView {
   id: number;
   label: string;
@@ -124,13 +110,14 @@ export async function getExamView(courseId: number): Promise<ExamView | null> {
         orderBy: [{ position: 'asc' }, { id: 'asc' }],
         include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
       },
-      attempts: { select: { awarded: true, status: true } },
+      // Most recently submitted first, so "latest awarded" is well-defined (charter: no arbitrary order).
+      attempts: { orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }], select: { awarded: true, status: true } },
     },
   });
   if (!exam) return null;
 
   const graded = exam.attempts.filter((attempt) => attempt.status === 'graded');
-  const latestAwarded = graded.length > 0 ? graded[graded.length - 1].awarded : null;
+  const latestAwarded = graded.length > 0 ? graded[0].awarded : null;
 
   return {
     id: exam.id,
@@ -145,200 +132,5 @@ export async function getExamView(courseId: number): Promise<ExamView | null> {
     shuffleQuestions: exam.shuffleQuestions,
     questions: exam.questions.map((question) => questionView(question, true)),
     attempts: { total: exam.attempts.length, graded: graded.length, latestAwarded },
-  };
-}
-
-/** Display-ordered questions with their options as ExamQuestionLike rows. */
-function gradedQuestionRows(
-  questions: Array<{
-    id: number;
-    position: number;
-    type: string;
-    score: number;
-    reference: string | null;
-    options: Array<{ label: string; isCorrect: boolean }>;
-  }>,
-) {
-  return questions.map((question) => ({
-    id: question.id,
-    type: question.type as ExamQuestionType,
-    score: question.score,
-    reference: question.reference,
-    options: question.options.map((option) => ({ text: option.label, isCorrect: option.isCorrect })),
-  }));
-}
-
-/**
- * Start (or resume) the participant's attempt. Each attempt stores a private snapshot of the
- * question order; when shuffle is enabled the order is shuffled with a fresh seed, otherwise the
- * authored order is kept. An in-progress attempt is resumed, never duplicated.
- */
-export async function startAttempt(input: {
-  examId: number;
-  userId: number;
-}): Promise<ExamAttemptView | { error: string; status: number }> {
-  const exam = await prisma.exam.findUnique({
-    where: { id: input.examId },
-    include: {
-      questions: {
-        orderBy: [{ position: 'asc' }, { id: 'asc' }],
-        include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
-      },
-    },
-  });
-  if (!exam) return { error: 'آزمون یافت نشد', status: 404 };
-  if (exam.status !== 'open') return { error: 'این آزمون در حال حاضر باز نیست', status: 409 };
-  if (exam.questions.length === 0) return { error: 'این آزمون هنوز سؤالی ندارد', status: 409 };
-
-  const previous = await prisma.examAttempt.findMany({
-    where: { examId: exam.id, userId: input.userId },
-    orderBy: [{ attemptNumber: 'desc' }],
-  });
-  const usedAttempts = previous.filter((attempt) => attempt.status !== 'in_progress').length;
-  if (usedAttempts >= exam.attemptLimit && !previous.some((attempt) => attempt.status === 'in_progress')) {
-    return { error: 'تعداد مجاز تلاش‌های شما در این آزمون به پایان رسیده است', status: 403 };
-  }
-
-  const preferredOrder = exam.shuffleQuestions
-    ? shuffleIndices(randomSeed(), exam.questions.length)
-    : Array.from({ length: exam.questions.length }, (_, index) => index);
-
-  const resume = previous.find((attempt) => attempt.status === 'in_progress');
-  let attemptId: number;
-  let startedAt: Date;
-  let attemptNumber: number;
-  let order: number[];
-  if (resume) {
-    // Resume keeps the order the participant already saw; shuffling again would move the questions
-    // between page loads and could make a partially spoken attempt inconsistent.
-    const resumed = (Array.isArray(resume.snapshotOrder) && resume.snapshotOrder.length > 0)
-      ? (resume.snapshotOrder as number[])
-      : preferredOrder;
-    await prisma.examAttempt.update({
-      where: { id: resume.id },
-      data: { snapshotOrder: resumed, updatedAt: new Date() },
-    });
-    attemptId = resume.id;
-    startedAt = resume.startedAt;
-    attemptNumber = resume.attemptNumber;
-    order = resumed;
-  } else {
-    const created = await prisma.examAttempt.create({
-      data: {
-        examId: exam.id,
-        userId: input.userId,
-        attemptNumber: usedAttempts + 1,
-        snapshotOrder: preferredOrder,
-      },
-    });
-    attemptId = created.id;
-    startedAt = created.startedAt;
-    attemptNumber = usedAttempts + 1;
-    order = preferredOrder;
-  }
-  const stored = await prisma.examAttemptAnswer.findMany({ where: { attemptId } });
-  const ordered = order.map((index) => exam.questions[index]).filter(Boolean);
-  const answerMap = new Map<number, SubmittedAnswer>();
-  for (const row of stored) answerMap.set(row.questionId, toSubmittedAnswer(row.answer));
-
-  return {
-    attemptId,
-    attemptNumber,
-    status: 'in_progress',
-    startedAt: startedAt.toISOString(),
-    submittedAt: null,
-    total: ordered.reduce((sum, question) => sum + question.score, 0),
-    awarded: null,
-    percentage: null,
-    questions: ordered.map((question) => questionView(question, false)),
-    answers: Object.fromEntries(answerMap),
-  };
-}
-
-/** Answers keyed by question id for the questions shown in this attempt. */
-function answersById(
-  rows: Array<{ questionId: number; answer: unknown }>,
-  questions: ExamQuestionView[],
-): Record<number, SubmittedAnswer> {
-  const byId = new Map(rows.map((row) => [row.questionId, toSubmittedAnswer(row.answer)]));
-  return Object.fromEntries(questions.map((question) => [question.id, byId.get(question.id) ?? { selected: [] }]));
-}
-
-/**
- * Submit the participant's answers and grade the attempt. The participant's own input is stored
- * first, then grading re-reads it from the DB and re-applies the stored correct answers, so the
- * score can never be supplied by the client.
- */
-export async function submitAttempt(input: {
-  attemptId: number;
-  userId: number;
-  answers: Array<{ questionId: number; selected: number[]; text?: string }>;
-}): Promise<ExamAttemptView | { error: string; status: number }> {
-  const attempt = await prisma.examAttempt.findUnique({
-    where: { id: input.attemptId },
-    include: {
-      exam: {
-        include: {
-          questions: {
-            orderBy: [{ position: 'asc' }, { id: 'asc' }],
-            include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
-          },
-        },
-      },
-    },
-  });
-  if (!attempt) return { error: 'تلاش آزمون یافت نشد', status: 404 };
-  if (attempt.userId !== input.userId) return { error: 'شما مجاز به تغییر این تلاش نیستید', status: 403 };
-  if (attempt.status !== 'in_progress') return { error: 'این تلاش قبلاً ارسال شده است', status: 409 };
-
-  // Only questions in this attempt's snapshot are accepted.
-  const order = ((attempt.snapshotOrder as number[]) ?? []);
-  const snapshotQuestions = order.map((index) => attempt.exam.questions[index]).filter(Boolean);
-  const visibleIds = new Set(snapshotQuestions.map((question) => question.id));
-  for (const answer of input.answers) {
-    if (!visibleIds.has(answer.questionId)) continue;
-    const payload: SubmittedAnswer = answer.text
-      ? { selected: answer.selected, text: answer.text }
-      : { selected: answer.selected };
-    await prisma.examAttemptAnswer.upsert({
-      where: { attemptId_questionId: { attemptId: attempt.id, questionId: answer.questionId } },
-      update: { answer: payload as object, updatedAt: new Date() },
-      create: { attemptId: attempt.id, questionId: answer.questionId, answer: payload as object },
-    });
-  }
-
-  const stored = await prisma.examAttemptAnswer.findMany({ where: { attemptId: attempt.id } });
-  const graded = gradedQuestionRows(snapshotQuestions);
-  const submitted = graded.map((question) => {
-    const row = stored.find((item) => item.questionId === question.id);
-    return row ? toSubmittedAnswer(row.answer) : { selected: [] as number[] };
-  });
-  const result = scoreExam(graded, submitted);
-  const total = graded.reduce((sum, question) => sum + question.score, 0);
-
-  await prisma.examAttempt.update({
-    where: { id: attempt.id },
-    data: {
-      total,
-      awarded: result.awarded,
-      status: 'graded',
-      submittedAt: new Date(),
-      finishedAt: new Date(),
-      updatedAt: new Date(),
-    },
-  });
-
-  const views = snapshotQuestions.map((question, index) => ({ ...question, position: index }));
-  return {
-    attemptId: attempt.id,
-    attemptNumber: attempt.attemptNumber,
-    status: 'graded',
-    startedAt: attempt.startedAt.toISOString(),
-    submittedAt: new Date().toISOString(),
-    total,
-    awarded: result.awarded,
-    percentage: result.percentage,
-    questions: views.map((question) => questionView(question, false)),
-    answers: answersById(stored, views.map((question) => questionView(question, false))),
   };
 }
