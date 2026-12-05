@@ -56,9 +56,7 @@ export interface ExamAttemptView {
   status: string;
   startedAt: string;
   submittedAt: string | null;
-  /** Total points of the questions shown in this attempt. */
   total: number;
-  /** Set only after the attempt is submitted and graded. */
   awarded: number | null;
   percentage: number | null;
   questions: ExamQuestionView[];
@@ -110,7 +108,7 @@ export async function getExamView(courseId: number): Promise<ExamView | null> {
         orderBy: [{ position: 'asc' }, { id: 'asc' }],
         include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
       },
-      // Most recently submitted first, so "latest awarded" is well-defined (charter: no arbitrary order).
+      // Most recently submitted first, so "latest awarded" is well-defined.
       attempts: { orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }], select: { awarded: true, status: true } },
     },
   });
