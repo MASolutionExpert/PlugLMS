@@ -2,7 +2,7 @@
 # ===============================================================
 #  PlugLMS — install script
 #  Usage: bash deploy/install.sh
-# ===============================================================
+# =====================================================================
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -11,7 +11,7 @@ ROOT_DIR="$(pwd)"
 log()  { echo -e "\033[1;36m[PlugLMS]\033[0m $*"; }
 err()  { echo -e "\033[1;31m[error]\033[0m $*" >&2; }
 
-# ── 1) Check prerequisites ──────────────────────────────────
+# ── 1) Check prerequisites ─────────────────────────────────────
 command -v docker >/dev/null 2>&1 || { err "Docker is not installed. Install Docker first: https://docs.docker.com/engine/install/"; exit 1; }
 if docker compose version >/dev/null 2>&1; then
   COMPOSE="docker compose"
@@ -31,7 +31,7 @@ if [ ! -f .env ]; then
   ENC_KEY="$(hex32)"
   # Read the image tag from package.json (falls back below if not found).
   IMAGE_TAG="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)"
-  IMAGE_TAG="${IMAGE_TAG:-0.2.0-alpha.1}"
+  IMAGE_TAG="${IMAGE_TAG:-0.2.0-alpha.2}"
   GHCR_OWNER="MASolutionExpert"
   cat > .env <<EOF
 NODE_ENV=production
@@ -70,7 +70,7 @@ if [ -z "${SUPER_ADMIN_PASSWORD}" ]; then
   exit 1
 fi
 
-# ── 3) Start the services ───────────────────────────────────
+# ── 3) Start the services ──────────────────────────────────
 log "Starting containers (PostgreSQL + app)..."
 $COMPOSE up -d
 
@@ -94,11 +94,11 @@ done
 
 if [ "${READY:-0}" = "1" ]; then
   log "Installation complete."
-  echo "----------------------------------------------"
+  echo "-------------------------------------------------"
   echo "  System URL:   http://SERVER_IP:${APP_PORT:-8080}"
   echo "  Username:     ${SUPER_ADMIN_USERNAME}"
   echo "  Password:     ${SUPER_ADMIN_PASSWORD}   (stored in .env)"
-  echo "----------------------------------------------"
+  echo "-------------------------------------------------------"
   echo "  After logging in, configure SMS and webinar (PlugNmeet) from Super Admin -> Settings."
 else
   err "The app did not become ready within 120 seconds. Logs: $COMPOSE logs -f app"
