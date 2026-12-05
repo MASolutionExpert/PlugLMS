@@ -1,5 +1,5 @@
-# ── Build stage ─────────────────────────────────────────
-FROM node:20-alpine AS build
+# ── Build stage ────────────────────────────────────────
+FROM node:24-alpine AS build
 WORKDIR /app
 
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -7,17 +7,18 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # Install OpenSSL (Prisma needs it on Alpine)
 RUN apk add --no-cache openssl
 
-# Install exactly the locked dependencies. allowScripts in package.json is
-# honored (npm 11) so Prisma's postinstall engine download is permitted.
+# Install exactly the locked dependencies. The base image ships npm 11, which
+# honors the `allowScripts` field in package.json so Prisma's postinstall engine
+# download is permitted (npm 10 ignores that field and has no CLI equivalent).
 COPY package.json package-lock.json ./
-RUN npm ci --allow-scripts=prisma --allow-scripts=@prisma/engines
+RUN npm ci
 
 # Copy source and build
 COPY . .
 RUN npx prisma generate && npx next build
 
-# ── Runtime stage ─────────────────────────────────────────────
-FROM node:20-alpine
+# ── Runtime stage ────────────────────────────────────────────────
+FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
