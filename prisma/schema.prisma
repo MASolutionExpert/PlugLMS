@@ -1,1 +1,310 @@
-PLACEHOLDER_SCHEMA
+// PlugLMS — Database schema (PostgreSQL, table-driven RBAC)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ── RBAC ──────────────────────────────────────────────────
+
+model Role {
+  id          Int             @id @default(autoincrement())
+  name        String          @unique // SUPER_ADMIN | ADMIN | PARTICIPANT | custom
+  nameFa      String          @map("name_fa") // Persian display name shown in the UI
+  description String?
+  isSystem    Boolean         @default(false) @map("is_system") // base roles cannot be deleted
+  createdAt   DateTime        @default(now()) @map("created_at")
+  updatedAt   DateTime        @default(now()) @updatedAt @map("updated_at")
+
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          Int             @id @default(autoincrement())
+  name        String          @unique // users.manage, courses.manage, ...
+  description String?
+  category    String?         // users | courses | exams | attendance | settings
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       Int       @map("role_id")
+  permissionId Int       @map("permission_id")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// ── Users ──────────────────────────────────────────────
+
+model User {
+  id          Int       @id @default(autoincrement())
+  fullName    String    @map("full_name")
+  phone       String    @unique @map("phone") // DB shape without leading zero — 9xxxxxxxxx
+  username    String?   @unique // operator / super admin only (username + password login)
+  email       String?   @unique
+  password    String?   // operator / super admin only; bcrypt hash
+  isActive    Boolean   @default(true) @map("is_active")
+  lastLoginAt DateTime? @map("last_login_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  roles              UserRole[]
+  otpCodes           OtpCode[]
+  examAttempts       ExamAttempt[]
+  auditLogs          AuditLog[]
+  refreshTokens      RefreshToken[]
+  createdCourses     Course[]            @relation("CourseCreator")
+  courseParticipants CourseParticipant[]
+
+  @@map("users")
+}
+
+model UserRole {
+  userId Int  @map("user_id")
+  roleId Int  @map("role_id")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+// ── OTP ──────────────────────────────────────────────────────
+// NOTE (relation integrity): OtpCode references users(phone), which is @unique, so the FK is
+// one-to-one on phone. If a non-unique target is ever needed, model the relation differently.
+
+model OtpCode {
+  id          Int      @id @default(autoincrement())
+  phone       String   @map("phone") // DB shape without leading zero; must match users.phone
+  codeHash    String   @map("code_hash") // SHA-256 of the 6-digit code
+  attempts    Int      @default(0)
+  maxAttempts Int      @default(5) @map("max_attempts")
+  expiresAt   DateTime @map("expires_at")
+  isUsed      Boolean  @default(false) @map("is_used")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [phone], references: [phone], onDelete: Cascade)
+
+  @@index([phone])
+  @@map("otp_codes")
+}
+
+// ── Audit log ──────────────────────────────────────────────
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?     @map("user_id")
+  action    String   // login, logout, create_user, update_settings, ...
+  entity    String?  // user, course, exam, ...
+  entityId  Int?     @map("entity_id")
+  ip        String?
+  userAgent String?  @map("user_agent")
+  meta      Json?    @default("{}")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([userId])
+  @@map("audit_logs")
+}
+
+// ── System settings (key-value) ─────────────────────────────
+
+model Setting {
+  id        Int      @id @default(autoincrement())
+  key       String   @unique
+  value     String   @db.Text
+  isSecret  Boolean  @default(false) @map("is_secret") // if true, the value is returned encrypted/masked by the API
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
+
+// ── Refresh token (for revocation) ──────────────────────────
+// ── Courses (phase 2) ─────────────────────────────────────
+// A course is provisioned with a PlugNmeet webinar room. Participants are defined by phone; only
+// those phone numbers may join, via a per-phone access token carried in the join link.
+
+model Course {
+  id              Int       @id @default(autoincrement())
+  title           String
+  description     String?
+  status          String    @default("draft") // draft | active | archived
+  roomId          String?   @unique @map("room_id") // PlugNmeet room id
+  roomReady       Boolean   @default(false) @map("room_ready") // true once the room is provisioned
+  maxParticipants Int       @default(100) @map("max_participants")
+  startsAt        DateTime? @map("starts_at")
+  endsAt          DateTime? @map("ends_at")
+  createdBy       Int?      @map("created_by")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  createdByUser User?                @relation("CourseCreator", fields: [createdBy], references: [id], onDelete: SetNull)
+  participants  CourseParticipant[]
+  accessTokens  CourseAccessToken[]
+  // The exam relation is owned by the Exam side (Exam.courseId); nothing to mirror here.
+  exam           Exam?
+
+  @@index([status])
+  @@map("courses")
+}
+
+model CourseParticipant {
+  courseId Int      @map("course_id")
+  userId   Int      @map("user_id")
+  addedAt  DateTime @default(now()) @map("added_at")
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([courseId, userId])
+  @@map("course_participants")
+}
+
+model CourseAccessToken {
+  id        Int       @id @default(autoincrement())
+  courseId  Int       @map("course_id")
+  phone     String    // normalized DB shape (no leading zero); the participant must match it
+  token     String    @unique // opaque token carried in the join link
+  expiresAt DateTime? @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, phone]) // one access link per phone per course
+  @@index([phone])
+  @@map("course_access_tokens")
+}
+
+// ── Exams (phase 3) ──────────────────────────────────────
+// One exam per course; questions are authored in display order. An attempt stores the order in
+// which questions were shown (snapshotOrder) and the submitted answers, so grading never depends
+// on the live question table.
+
+model Exam {
+  id                Int       @id @default(autoincrement())
+  courseId          Int       @unique @map("course_id")
+  title             String
+  description       String?
+  status            String    @default("draft") // draft | scheduled | open
+  durationSeconds   Int       @default(900) @map("duration_seconds")
+  maximumScore      Int       @default(100) @map("maximum_score")
+  attemptLimit      Int       @default(1) @map("attempt_limit")
+  timeLimitSeconds  Int       @default(900) @map("time_limit_seconds")
+  shuffleQuestions  Boolean   @default(true) @map("shuffle_questions")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  course     Course             @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  questions  ExamQuestion[]
+  attempts   ExamAttempt[]
+
+  @@index([status])
+  @@map("exams")
+}
+
+model ExamQuestion {
+  id          Int      @id @default(autoincrement())
+  examId      Int      @map("exam_id")
+  position    Int
+  prompt      String
+  type        String // single | multiple | true_false | short_text
+  score       Int
+  reference   String? // short_text only: the exact correct sentence (case-insensitive match)
+  explanation String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  exam           Exam                @relation(fields: [examId], references: [id], onDelete: Cascade)
+  options        ExamQuestionOption[]
+  attemptAnswers ExamAttemptAnswer[]
+
+  @@unique([examId, position])
+  @@index([examId])
+  @@map("exam_questions")
+}
+
+model ExamQuestionOption {
+  id        Int      @id @default(autoincrement())
+  questionId Int     @map("question_id")
+  label     String
+  isCorrect Boolean  @default(false) @map("is_correct")
+  position  Int
+  createdAt DateTime @default(now()) @map("created_at")
+
+  question ExamQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, position])
+  @@index([questionId, isCorrect])
+  @@map("exam_question_options")
+}
+
+model ExamAttempt {
+  id              Int       @id @default(autoincrement())
+  examId          Int       @map("exam_id")
+  userId          Int       @map("user_id")
+  attemptNumber   Int       @default(1) @map("attempt_number")
+  status          String     @default("in_progress") // in_progress | submitted | graded
+  snapshotOrder   Json      @default("[]") @map("snapshot_order")
+  awarded         Int?
+  total           Int?
+  submittedAt     DateTime? @map("submitted_at")
+  finishedAt      DateTime? @map("finished_at")
+  startedAt       DateTime  @default(now()) @map("started_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  exam     Exam                 @relation(fields: [examId], references: [id], onDelete: Cascade)
+  user     User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  answers  ExamAttemptAnswer[]
+
+  @@unique([examId, userId, attemptNumber])
+  @@index([examId, userId])
+  @@map("exam_attempts")
+}
+
+model ExamAttemptAnswer {
+  id         Int      @id @default(autoincrement())
+  attemptId  Int      @map("attempt_id")
+  questionId Int      @map("question_id")
+  answer      Json     @default("{}") @map("answer")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  attempt ExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question ExamQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  // One answer per question per attempt; the upsert path depends on this constraint.
+  // (The unique index also serves lookups by attemptId, so no separate index is needed.)
+  @@unique([attemptId, questionId])
+  @@map("exam_attempt_answers")
+}
+
+model RefreshToken {
+  id          Int       @id @default(autoincrement())
+  userId    Int       @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  revokedAt DateTime? @map("revoked_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
