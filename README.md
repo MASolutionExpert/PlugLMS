@@ -1,12 +1,13 @@
 # PlugLMS — Organizational Training Platform
 
 An organizational learning management system (LMS) with [PlugNmeet](https://www.plugnmeet.org)
-webinars, an exam builder, SMS OTP login, and full access control (RBAC).
+webinars, SMS OTP login, and full access control (RBAC).
 
-- **Stack:** Next.js 15 (App Router) + Prisma + PostgreSQL
+- **Stack:** a single **Next.js 15 (App Router) monolith** + Prisma + PostgreSQL
 - **UI:** React + Ant Design, **Persian / RTL**
-- **Single container:** one Next.js app serves both the UI (`app/`) and the API (`app/api/`)
-- **Webinar:** PlugNmeet engine (server-to-server connection via API-KEY + HMAC-SHA256)
+- **One process, one container:** the Next.js app serves both the UI (`app/`) and the API
+  (`app/api/`)
+- **Webinar:** PlugNmeet engine (server-to-server via API-KEY + HMAC-SHA256 signature)
 
 ## Project charter
 
@@ -17,19 +18,40 @@ are mandatory for everyone. Summary: every change is pushed immediately; release
 
 **Language policy:** all developer-facing content (docs, comments, CI, Dockerfiles, scripts,
 commits, release notes) is written in **English**. The product's end-user interface (`app/`
-pages/layouts, user-facing API messages, SMS template) stays **Persian / RTL**. See sections 8-9 of
-`PROJECT_RULES.md`.
+pages/layouts, `components/`, user-facing API messages, SMS template) stays **Persian / RTL**. See
+sections 8-9 of `PROJECT_RULES.md`.
 
 ## Project layout
 
 ```
-app/                 Next.js App Router — pages (Persian RTL) + API route handlers
-  api/auth/...       OTP request/verify, username/password login, refresh, logout
-  api/users/         user management (RBAC-guarded)
-  api/health/        liveness probe
-lib/                 shared server code (prisma, jwt, auth, sms, plugnmeet, crypto, audit)
-prisma/              schema, migrations, idempotent seed
+app/                     Next.js App Router — Persian RTL pages + API route handlers
+  api/auth/...           OTP request/verify, username/password login, refresh, logout
+  api/users/             user management (users.manage)
+  api/roles/             roles and permissions list (users.manage)
+  api/settings/          super-admin settings + real connection tests (settings.manage)
+  api/courses/           courses, participants, per-phone join links, room provisioning
+  api/me/                participant's own courses and class entry
+  api/join/              public entry through a per-phone access link
+  api/health/            liveness probe
+  dashboard/             operator / super-admin panel
+  courses/[id]/          course page: status, participants, join links
+  my/                    participant dashboard
+  join/[token]/          participant entry page (phone verification)
+components/              client UI panels (users, courses, settings, shell)
+lib/                     shared server code (prisma, jwt, auth-guard, settings, sms, plugnmeet,
+                         validation, crypto, audit, join flow, phone import)
+prisma/                  schema, migrations, idempotent seed
 ```
+
+## Roles and permissions
+
+RBAC is table-driven: roles and permissions are rows in PostgreSQL, and every route handler calls
+`authorize(request, '<permission>')` from `lib/auth-guard.ts`. `SUPER_ADMIN` bypasses permission
+checks; `ADMIN` (operator) gets the operational permissions; `PARTICIPANT` logs in with SMS OTP and
+sees only their own courses.
+
+- Settings secrets (Kavenegar API key, PlugNmeet key/secret) are stored AES-256-GCM encrypted and are
+  never returned by the API — only a "configured" flag.
 
 ## Server installation (install bundle)
 
@@ -55,23 +77,40 @@ the server → prints the URL and login credentials.
 ## Local development
 
 ```bash
-npm install
+npm ci                      # reproducible install from package-lock.json
 cp .env.example .env        # set the values
 npx prisma migrate deploy   # apply migrations
 npm run db:seed             # roles + super admin
 npm run dev                 # http://localhost:3000
 npm test                    # unit tests
+npm run typecheck           # types only
 ```
 
 For any database schema change, read the [`database-migrations`](.github/skills/database-migrations.md)
 skill first.
 
-## PlugNmeet connection (super admin)
+## Super-admin settings
 
-In the super admin panel → Settings → the "Webinar (PlugNmeet)" tab, enter the server URL,
-`API Key` and `API Secret`, then click "Save and connection-test". The connection follows the
-official docs using the `API-KEY` and `HASH-SIGNATURE` headers (HMAC-SHA256 of the body with the
-Secret).
+In the panel → **Settings**:
+
+- **SMS:** provider (console for development, Kavenegar for real SMS), API key, sender, and "send a
+  test message" — the test really sends through the configured driver.
+- **Webinar (PlugNmeet):** server URL, API key, API secret, and "test connection" — a real signed
+  request to `<server>/auth/room/isRoomActive` proves the credentials. Keys are stored encrypted.
+
+Saving settings applies them immediately (no restart): the SMS driver and PlugNmeet client are
+reconfigured from the database on the next external call.
+
+## Courses and participants (phase 2)
+
+- Creating a course provisions its PlugNmeet room (`pluglms-course-<id>`, recreated per session).
+- Participants are imported by phone (single, comma-separated, or a pasted Excel column); each phone
+  becomes a `PARTICIPANT` user, a course member, and gets one unique access link:
+  `/join/<token>`.
+- The access link is valid **only for the phone number it was issued for**; on entry the phone is
+  checked against the token row, then a real PlugNmeet join token is issued.
+- The participant dashboard (`/my`) lists the caller's courses and joins the class through the same
+  server-side flow.
 
 ## License
 

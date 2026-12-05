@@ -30,11 +30,12 @@ if [ ! -f .env ]; then
   SUPER_PASS="$(gen)"
   ENC_KEY="$(hex32)"
   IMAGE_TAG="$(sed -n 's/.*"version": *"\([^\"]*\)".*/\1/p' package.json | head -1)"
-  IMAGE_TAG="${IMAGE_TAG:-v0.1.0-alpha.1}"
+  IMAGE_TAG="${IMAGE_TAG:-0.1.0-alpha.1}"
   GHCR_OWNER="MASolutionExpert"
   cat > .env <<EOF
 NODE_ENV=production
 APP_PORT=8080
+APP_ORIGIN=
 POSTGRES_USER=pluglms
 POSTGRES_PASSWORD=${PGPASS}
 POSTGRES_DB=pluglms

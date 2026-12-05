@@ -1,7 +1,7 @@
 # Skill: database-migrations
 
 **Scope:** every change to the Prisma schema, a migration, seed data, or any DB-touching query in
-`apps/server`. PostgreSQL + Prisma only (project charter, section 2).
+`prisma/` or `lib/`. PostgreSQL + Prisma only (project charter, section 2).
 
 Read this skill in full before touching the database layer. It exists because the database is the
 highest-risk, hardest-to-reverse part of the system. The charter rules for this are in
@@ -10,7 +10,7 @@ repo-wide Definition of Done is in section 6 of the charter.
 
 ## Golden rules (never break)
 
-1. `schema.prisma` is the single source of truth. No hand-applied SQL. No direct DB edits.
+1. `prisma/schema.prisma` is the single source of truth. No hand-applied SQL. No direct DB edits.
 2. Migrations are append-only history. **Never** edit, delete, or renumber an already-applied
    migration. Corrections are new forward migrations.
 3. Timestamps of migration folders are a sort key: new > all existing, ≈ now. No future dates, no
@@ -21,9 +21,8 @@ repo-wide Definition of Done is in section 6 of the charter.
 ## Recipe: adding/changing the schema
 
 ```bash
-cd apps/server
 # 1. Edit prisma/schema.prisma
-# 2. Regenerate client so TS sees the new types
+# 2. Regenerate the client so TS sees the new types
 npm run db:generate
 # 3. Create a migration against a local/dev Postgres (needs DATABASE_URL)
 npm run db:migrate -- --name <short_snake_case_change>
@@ -42,15 +41,14 @@ Then verify on a **clean** database before release (see Verification below).
   loudly if its expected starting state is missing — silently skipping hides real drift.
 - One logical change per migration. Small, reviewable diffs.
 - Keep the SQL and the `schema.prisma` model perfectly in sync: every `@@unique`, `@@index`,
-  `@@id`, and `@map` in the schema must be reflected in the SQL, and vice versa.
+  `@@id`, `@map` and default in the schema must be reflected in the SQL, and vice versa.
 
 ## Relations & integrity (common failure)
 
 - Every `@relation` must have `fields` that are real, constrained columns.
 - Prisma requires FK target columns to be `@unique`. A relation whose `fields`/`references`
   cardinality does not match (e.g. `fields: [phone]` pointing at a non-unique column) breaks
-  `prisma generate` with a cardinality error. Fix immediately; CI enforces this via the migration
-  check.
+  `prisma generate` with a cardinality error. Fix immediately.
 - Choose `onDelete` deliberately (`Cascade` / `SetNull` / `Restrict`) and note the intent with a
   short English comment.
 
@@ -76,9 +74,9 @@ Then verify on a **clean** database before release (see Verification below).
 
 ## Container startup contract
 
-`apps/server/entrypoint.sh` runs with `set -eu`:
-`prisma migrate deploy` → `node prisma/seed.js` → `node dist/main.js`.
-Any failure aborts boot (fail-fast) rather than serving a broken instance. Do not weaken this.
+The image command runs `prisma migrate deploy` → `node prisma/seed.js` → `next start` with `sh -c`,
+failing fast on the first non-zero exit. Any failure aborts boot rather than serving a broken
+instance. Do not weaken this.
 
 ## Verification (do this before any release that changes schema)
 
@@ -90,11 +88,12 @@ Validate on **real PostgreSQL**, not by eyeballing SQL:
   1. `prisma migrate deploy` against the fresh DB → must succeed from zero.
   2. Run the seed twice → second run must be a no-op with no errors.
   3. `prisma migrate deploy` again → must report no pending migrations.
-- CI runs the migration-consistency check on every push; a red migration check blocks release.
+  4. `prisma migrate diff --from-url <fresh-db> --to-schema-datamodel prisma/schema.prisma` → empty
+     diff (schema ↔ migration parity, charter 7.5).
 
 ## Definition of done for a DB change
 
 - `schema.prisma` updated; migration SQL reviewed; client regenerated; build + typecheck green.
-- Verified on a clean PostgreSQL (migrate from zero + idempotent seed).
+- Verified on a clean PostgreSQL (migrate from zero + idempotent seed + empty schema diff).
 - Migration ordering correct; no applied migration was edited.
 - New indexes/constraints present; relations validated.
