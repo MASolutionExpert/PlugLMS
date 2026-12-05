@@ -311,7 +311,7 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
       </Space>
 
       <Modal
-        tirle="سؤال جدید"
+        title="سؤال جدید"
         open={questionOpen}
         onOk={addQuestion}
         onCancel={() => setQuestionOpen(false)}
