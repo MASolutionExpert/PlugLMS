@@ -23,13 +23,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # Must match the Dockerfile base image: Prisma 7.10.1 requires Node >=22
+          # (its generated client and runtime utils do not resolve on Node 20).
+          node-version: '24'
       # Install exactly what package-lock.json pins so CI is reproducible and
       # fails fast when the lockfile drifts from package.json.
       - name: Install dependencies
         run: npm ci
       - name: Validate Prisma schema
         run: npx prisma validate --schema prisma/schema.prisma
+      # Prisma 7 no longer auto-generates the client on install, so it must be
+      # generated explicistly before typecheck/build resolve `@prisma/client` types.
+      - name: Generate Prisma client
+        run: npx prisma generate
       - name: Typecheck
         run: npm run typecheck
       - name: Build
