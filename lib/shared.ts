@@ -46,6 +46,7 @@ export const PERMISSIONS = [
   'courses.manage',
   'courses.view',
   'exams.manage',
+  'exams.view',
   'attendance.view',
   'reports.export',
   'participants.manage',
