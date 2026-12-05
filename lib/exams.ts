@@ -1,14 +1,6 @@
 /**
- * Phase 3 — exam engine (server side).
- *
- * One executable exam per course. Questions are authored in display order; an attempt stores the
- * order questions were shown in (`snapshotOrder`) and the submitted answers, so grading never
- * depends on the live question table. Grading happens here and only here: the client submits
- * selections, never a score.
- *
- * Permission checks live in app/api/.../route.ts via authorize(...) (charter section 2).
+ * Phase 3 exam engine (server side).
  */
-
 import { prisma } from './prisma';
 import {
   type ExamQuestionType,
@@ -29,7 +21,6 @@ export interface ExamQuestionView {
   prompt: string;
   type: string;
   score: number;
-  /** Grading fields are only exposed to the examiner, never to a participant taking the exam. */
   reference: string | null;
   explanation: string | null;
   options: ExamQuestionOptionView[];
@@ -63,7 +54,6 @@ export interface ExamAttemptView {
   answers: Record<number, SubmittedAnswer>;
 }
 
-/** Rebuild the answer a participant submitted for one question (stored as JSON). */
 function toSubmittedAnswer(raw: unknown): SubmittedAnswer {
   const value = (raw ?? {}) as { selected?: unknown; text?: unknown };
   const selected = Array.isArray(value.selected)
@@ -73,7 +63,6 @@ function toSubmittedAnswer(raw: unknown): SubmittedAnswer {
   return text ? { selected, text } : { selected };
 }
 
-/** Map a question row into the shape that is safe to expose. */
 function questionView(
   question: {
     id: number;
@@ -99,7 +88,6 @@ function questionView(
   };
 }
 
-/** Load the exam for a course with everything the examiner UI needs. */
 export async function getExamView(courseId: number): Promise<ExamView | null> {
   const exam = await prisma.exam.findUnique({
     where: { courseId },
@@ -108,7 +96,6 @@ export async function getExamView(courseId: number): Promise<ExamView | null> {
         orderBy: [{ position: 'asc' }, { id: 'asc' }],
         include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
       },
-      // Most recently submitted first, so "latest awarded" is well-defined.
       attempts: { orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }], select: { awarded: true, status: true } },
     },
   });
@@ -130,5 +117,104 @@ export async function getExamView(courseId: number): Promise<ExamView | null> {
     shuffleQuestions: exam.shuffleQuestions,
     questions: exam.questions.map((question) => questionView(question, true)),
     attempts: { total: exam.attempts.length, graded: graded.length, latestAwarded },
+  };
+}
+
+function gradedQuestionRows(
+  questions: Array<{
+    id: number;
+    position: number;
+    type: string;
+    score: number;
+    reference: string | null;
+    options: Array<{ label: string; isCorrect: boolean }>;
+  }>,
+) {
+  return questions.map((question) => ({
+    id: question.id,
+    type: question.type as ExamQuestionType,
+    score: question.score,
+    reference: question.reference,
+    options: question.options.map((option) => ({ text: option.label, isCorrect: option.isCorrect })),
+  }));
+}
+
+export async function startAttempt(input: {
+  examId: number;
+  userId: number;
+}): Promise<ExamAttemptView | { error: string; status: number }> {
+  const exam = await prisma.exam.findUnique({
+    where: { id: input.examId },
+    include: {
+      questions: {
+        orderBy: [{ position: 'asc' }, { id: 'asc' }],
+        include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
+      },
+    },
+  });
+  if (!exam) return { error: 'آزمون یافت نشد', status: 404 };
+  if (exam.status !== 'open') return { error: 'این آزمون در حال حاضر باز نیست', status: 409 };
+  if (exam.questions.length === 0) return { error: 'این آزمون هنوز سؤالی ندارد', status: 409 };
+
+  const previous = await prisma.examAttempt.findMany({
+    where: { examId: exam.id, userId: input.userId },
+    orderBy: [{ attemptNumber: 'desc' }],
+  });
+  const usedAttempts = previous.filter((attempt) => attempt.status !== 'in_progress').length;
+  if (usedAttempts >= exam.attemptLimit && !previous.some((attempt) => attempt.status === 'in_progress')) {
+    return { error: 'تعداد مجاز تلاش‌های شما در این آزمون به پایان رسیده است', status: 403 };
+  }
+
+  const preferredOrder = exam.shuffleQuestions
+    ? shuffleIndices(randomSeed(), exam.questions.length)
+    : Array.from({ length: exam.questions.length }, (_, index) => index);
+
+  const resume = previous.find((attempt) => attempt.status === 'in_progress');
+  let attemptId: number;
+  let startedAt: Date;
+  let attemptNumber: number;
+  let order: number[];
+  if (resume) {
+    const resumed = (Array.isArray(resume.snapshotOrder) && resume.snapshotOrder.length > 0)
+      ? (resume.snapshotOrder as number[])
+      : preferredOrder;
+    await prisma.examAttempt.update({
+      where: { id: resume.id },
+      data: { snapshotOrder: resumed, updatedAt: new Date() },
+    });
+    attemptId = resume.id;
+    startedAt = resume.startedAt;
+    attemptNumber = resume.attemptNumber;
+    order = resumed;
+  } else {
+    const created = await prisma.examAttempt.create({
+      data: {
+        examId: exam.id,
+        userId: input.userId,
+        attemptNumber: usedAttempts + 1,
+        snapshotOrder: preferredOrder,
+      },
+    });
+    attemptId = created.id;
+    startedAt = created.startedAt;
+    attemptNumber = usedAttempts + 1;
+    order = preferredOrder;
+  }
+  const stored = await prisma.examAttemptAnswer.findMany({ where: { attemptId } });
+  const ordered = order.map((index) => exam.questions[index]).filter(Boolean);
+  const answerMap = new Map<number, SubmittedAnswer>();
+  for (const row of stored) answerMap.set(row.questionId, toSubmittedAnswer(row.answer));
+
+  return {
+    attemptId,
+    attemptNumber,
+    status: 'in_progress',
+    startedAt: startedAt.toISOString(),
+    submittedAt: null,
+    total: ordered.reduce((sum, question) => sum + question.score, 0),
+    awarded: null,
+    percentage: null,
+    questions: ordered.map((question) => questionView(question, false)),
+    answers: Object.fromEntries(answerMap),
   };
 }
