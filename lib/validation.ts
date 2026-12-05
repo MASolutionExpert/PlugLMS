@@ -78,7 +78,7 @@ export const addParticipantsSchema = z.object({
   text: z.string().trim().min(1, 'فهرست شماره‌ها خالی است').max(20000, 'فهرست شماره‌ها بیش از حد بزرگ است'),
 });
 
-// ── Exams (phase 3) ──────────────────────────────────────────────
+// ── Exams (phase 3) ──────────────────────────────────────────────────
 
 export const examStatus = z.enum(['draft', 'scheduled', 'open'], {
   errorMap: () => ({ message: 'وضعیت آزمون نامعتبر است' }),
@@ -159,7 +159,7 @@ const optionSchema = z.object({
 });
 
 /**
- * Question authored from the examiner tab. Option count and correct-answer rules are type-dependend:
+ * Question authored from the examiner tab. Option count and correct-answer rules are type-dependent:
  * single/true_false keep exactly one correct option; multiple allows more than one; short_text has
  * no selectable options (the answer is typed).
  */
