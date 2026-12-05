@@ -57,7 +57,7 @@ the server → prints the URL and login credentials.
 ```bash
 npm install
 cp .env.example .env        # set the values
-tnpx prisma migrate deploy  # apply migrations
+npx prisma migrate deploy   # apply migrations
 npm run db:seed             # roles + super admin
 npm run dev                 # http://localhost:3000
 npm test                    # unit tests
