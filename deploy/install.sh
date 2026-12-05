@@ -69,10 +69,10 @@ if [ -z "${SUPER_ADMIN_PASSWORD}" ]; then
 fi
 
 # ── 3) Start the services ───────────────────────────────────
-log "Starting containers (PostgreSQL + API + Web)..."
+log "Starting containers (PostgreSQL + app)..."
 $COMPOSE up -d
 
-HEALTH_URL="http://127.0.0.1:${APP_PORT:-8080}/api/v1/health"
+HEALTH_URL="http://127.0.0.1:${APP_PORT:-8080}/api/health"
 if command -v curl >/dev/null 2>&1; then
   http_ok() { curl -fsS -o /dev/null "$1"; }
 elif command -v wget >/dev/null 2>&1; then
@@ -82,7 +82,7 @@ else
   exit 1
 fi
 
-log "Waiting for the back-end to become ready and apply migrations..."
+log "Waiting for the app to become ready and apply migrations..."
 for i in $(seq 1 60); do
   if http_ok "$HEALTH_URL"; then
     READY=1; break
@@ -99,6 +99,6 @@ if [ "${READY:-0}" = "1" ]; then
   echo "----------------------------------------------"
   echo "  After logging in, configure SMS and webinar (PlugNmeet) from Super Admin -> Settings."
 else
-  err "The back-end did not become ready within 120 seconds. Logs: $COMPOSE logs -f server"
+  err "The app did not become ready within 120 seconds. Logs: $COMPOSE logs -f app"
   exit 1
 fi
