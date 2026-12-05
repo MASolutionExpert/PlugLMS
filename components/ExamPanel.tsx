@@ -191,7 +191,7 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
 
   const removeQuestion = async (questionId: number) => {
     try {
-      const { data } = await api.pdlete<{ item: ExamView }>(
+      const { data } = await api.delete<{ item: ExamView }>(
         `/api/courses/${courseId}/exam/questions`,
         { params: { questionId } },
       );
