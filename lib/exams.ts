@@ -218,3 +218,88 @@ export async function startAttempt(input: {
     answers: Object.fromEntries(answerMap),
   };
 }
+
+function answersById(
+  rows: Array<{ questionId: number; answer: unknown }>,
+  questions: ExamQuestionView[],
+): Record<number, SubmittedAnswer> {
+  const byId = new Map(rows.map((row) => [row.questionId, toSubmittedAnswer(row.answer)]));
+  return Object.fromEntries(questions.map((question) => [question.id, byId.get(question.id) ?? { selected: [] }]));
+}
+
+export async function submitAttempt(input: {
+  attemptId: number;
+  userId: number;
+  answers: Array<{ questionId: number; selected: number[]; text?: string }>;
+}): Promise<ExamAttemptView | { error: string; status: number }> {
+  const attempt = await prisma.examAttempt.findUnique({
+    where: { id: input.attemptId },
+    include: {
+      exam: {
+        include: {
+          questions: {
+            orderBy: [{ position: 'asc' }, { id: 'asc' }],
+            include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
+          },
+        },
+      },
+    },
+  });
+  if (!attempt) return { error: 'تلاش آزمون یافت نشد', status: 404 };
+  if (attempt.userId !== input.userId) return { error: 'شما مجاز به تغییر این تلاش نیستید', status: 403 };
+  if (attempt.status !== 'in_progress') return { error: 'این تلاش قبلاً ارسال شده است', status: 409 };
+
+  const order = ((attempt.snapshotOrder as number[]) ?? []);
+  const snapshotQuestions = order.map((index) => attempt.exam.questions[index]).filter(Boolean);
+  const visibleIds = new Set(snapshotQuestions.map((question) => question.id));
+  for (const answer of input.answers) {
+    if (!visibleIds.has(answer.questionId)) continue;
+    const payload: SubmittedAnswer = answer.text
+      ? { selected: answer.selected, text: answer.text }
+      : { selected: answer.selected };
+    await prisma.examAttemptAnswer.upsert({
+      where: { attemptId_questionId: { attemptId: attempt.id, questionId: answer.questionId } },
+      update: { answer: payload as object, updatedAt: new Date() },
+      create: { attemptId: attempt.id, questionId: answer.questionId, answer: payload as object },
+    });
+  }
+
+  const { rows: stored, awarded, total, percentage } = await prisma.$transaction(async (tx) => {
+    const rows = await tx.examAttemptAnswer.findMany({ where: { attemptId: attempt.id } });
+    const graded = gradedQuestionRows(snapshotQuestions);
+    const submitted = graded.map((question) => {
+      const row = rows.find((item) => item.questionId === question.id);
+      return row ? toSubmittedAnswer(row.answer) : { selected: [] as number[] };
+    });
+    const result = scoreExam(graded, submitted);
+    const total = attempt.exam.maximumScore;
+    const awarded = total > 0 ? Math.round((result.percentage / 100) * total) : 0;
+
+    await tx.examAttempt.update({
+      where: { id: attempt.id },
+      data: {
+        total,
+        awarded,
+        status: 'graded',
+        submittedAt: new Date(),
+        finishedAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+    return { rows, awarded, total, percentage: result.percentage };
+  });
+
+  const views = snapshotQuestions.map((question, index) => ({ ...question, position: index }));
+  return {
+    attemptId: attempt.id,
+    attemptNumber: attempt.attemptNumber,
+    status: 'graded',
+    startedAt: attempt.startedAt.toISOString(),
+    submittedAt: new Date().toISOString(),
+    total,
+    awarded,
+    percentage,
+    questions: views.map((question) => questionView(question, false)),
+    answers: answersById(stored, views.map((question) => questionView(question, false))),
+  };
+}
