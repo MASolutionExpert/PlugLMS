@@ -3,9 +3,17 @@
 // NOTE: table creation is handled by `prisma migrate deploy` (migration.sql);
 // this script only inserts initial data and is idempotent (safe to run repeatedly).
 const { PrismaClient } = require('@prisma/client');
+const { PrismaPg } = require('@prisma/adapter-pg');
 const bcrypt = require('bcryptjs');
 
-const prisma = new PrismaClient();
+// Prisma 7 requires a driver adapter; a bare `new PrismaClient()` throws.
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+  console.error('[seed] DATABASE_URL is not set; cannot initialize PrismaClient.');
+  process.exitCode = 1;
+}
+const adapter = new PrismaPg({ connectionString });
+const prisma = new PrismaClient({ adapter });
 
 // Normalize an Iranian mobile number to the DB shape (no leading zero — 9xxxxxxxxx).
 function normalizePhone(input) {
