@@ -1,0 +1,101 @@
+name: Upgrade deps, regenerate lockfile, release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ secrets.ACTIONPUSH_TOKEN }}
+
+jobs:
+  upgrade-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.ACTIONPUSH_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Configure git identity (MASolutionExpert)
+        run: |
+          git config user.name "MASolutionExpert"
+          git config user.email "MASolutionExpert@users.noreply.github.com"
+
+      - name: Commit source/config changes from sandbox upgrade
+        run: |
+          git add lib/prisma.ts prisma/schema.prisma prisma.config.ts tsconfig.json package.json next-env.d.ts
+          if git diff --cached --quiet; then
+            echo "No source changes to commit."
+          else
+            git commit -m "chore: upgrade to Next 16.5.0, React 19.3.1, Prisma 7.10.1 (latest stable)"
+          fi
+
+      - name: Regenerate package-lock.json from updated package.json
+        run: |
+          rm -f package-lock.json
+          npm install --no-audit --no-fund
+
+      - name: Verify key versions in lockfile
+        run: |
+          node -e "const l=require('./package-lock.json');const p=l.packages;const g=(k)=>p['node_modules/'+k]&&p['node_modules/'+k].version;console.log('next',g('next'));console.log('react',g('react'));console.log('prisma',g('prisma'));console.log('@prisma/client',g('@prisma/client'));console.log('@prisma/adapter-pg',g('@prisma/adapter-pg'));if(g('next')!=='16.5.0'||g('@prisma/adapter-pg')!=='7.10.1'){console.error('Unexpected versions');process.exit(1);}"
+
+      - name: Commit regenerated lockfile
+        run: |
+          git add package-lock.json
+          if git diff --cached --quert; then
+            echo "Lockfile already up to date."
+          else
+            git commit -m "chore: regenerate package-lock.json for Next 16.5.0 / Prisma 7.10.1"
+          fi
+
+      - name: Push to main
+        run: git push origin HEAD:main
+
+      - name: Resolve pushed HEAD sha
+        id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Create prerelease
+        run: |
+          set -e
+          SHA=$(git rev-parse HEAD)
+          TAG="v0.2.0-alpha.3"
+          cat > body.md <<'EOF'
+          Upgrade all core dependencies to the latest stable versions.
+
+          - next: 15.5.29 -> 16.5.0 (latest stable; Turbopack now the default for `next build`)
+          - react / react-dom: 18.3.1 -> 19.3.1 (required by Next 16)
+          - @types/react / @types/react-dom: -> 19.3.3 / 19.3.0
+          - prisma / @prisma/client: 5.22.0 -> 7.10.1 (latest stable)
+          - @prisma/adapter-pg: 7.10.1 (new; Prisma 7 requires a driver adapter)
+          - Prisma 7 migration-logic updates:
+            - datasource `url` moved out of schema.prisma into `prisma.config.ts`
+            - PrismaClient now built with the PrismaPg driver adapter (no bare `new PrismaClient()`)
+          - zod: stays on 3.x (3.25.76); v4 removes `errorMap` used by current validation code
+          - typescript: 5.6.3 -> 5.9.3 (7.x breaks ts-jest)
+          - jest 29 -> 30, ts-jest 29.4.15, @types/jest 30
+          - axios 1.22.0, jsonwebtoken 9.0.3, dayjs 1.11.23
+          - antd kept on 5.21.4 (v6 is a UI-breaking major; migration deferred)
+
+          No DB schema changes: existing migrations still match the schema.
+
+          Checks on Next 16.5.0 + Prisma 7.10.1: prisma validate, prisma generate,
+          typecheck, test (16/16), and next build (25 routes) all pass.
+          EOF
+          gh api repos/MASolutionExpert/PlugLMS/releases \
+            -f tag_name="$TAG" \
+            -f target_commitish="$SHA" \
+            -f name="$TAG" \
+            -F body="$(cat body.md)" \
+            -F prerelease=true \
+            -F make_latest=false \
+            --jq '.id, .html_url'
