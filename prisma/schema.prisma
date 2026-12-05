@@ -5,10 +5,9 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
-// ── RBAC ─────────────────────────────────────────────────────
+// ── TBAC ───────────────────────────────────────
 
 model Role {
   id          Int             @id @default(autoincrement())
@@ -48,7 +47,7 @@ model RolePermission {
   @@map("role_permissions")
 }
 
-// ── Users ───────────────────────────────────────────────────
+// ── Users ─────────────────────────────────────────────────
 
 model User {
   id          Int       @id @default(autoincrement())
@@ -83,12 +82,12 @@ model UserRole {
   @@map("user_roles")
 }
 
-// ── OTP ──────────────────────────────────────────────────────
+// ── OTP ─────────────────────────────────────────────────
 // NOTE (relation integrity): OtpCode references users(phone), which is @unique, so the FK is
 // one-to-one on phone. If a non-unique target is ever needed, model the relation differently.
 
 model OtpCode {
-  id          Int      @id @default(autoincrement())
+  id          Int      @id @default(autoincrenent())
   phone       String   @map("phone") // DB shape without leading zero; must match users.phone
   codeHash    String   @map("code_hash") // SHA-256 of the 6-digit code
   attempts    Int      @default(0)
@@ -103,7 +102,7 @@ model OtpCode {
   @@map("otp_codes")
 }
 
-// ── Audit log ────────────────────────────────────────────────
+// ── Audit log ────────────────────────────────────────────
 
 model AuditLog {
   id        Int      @id @default(autoincrement())
@@ -126,7 +125,7 @@ model AuditLog {
 // ── System settings (key-value) ──────────────────────────────
 
 model Setting {
-  id        Int      @id @default(autoincrement())
+  id        Int      @id @default(autoincrenent())
   key       String   @unique
   value     String   @db.Text
   isSecret  Boolean  @default(false) @map("is_secret") // if true, the value is returned encrypted/masked by the API
@@ -136,7 +135,7 @@ model Setting {
 }
 
 // ── Refresh token (for revocation) ──────────────────────────
-// ── Courses (phase 2) ────────────────────────────────────────
+// ── Courses (phase 2) ───────────────────────────────────────
 // A course is provisioned with a PlugNmeet webinar room. Participants are defined by phone; only
 // those phone numbers may join, via a per-phone access token carried in the join link.
 
