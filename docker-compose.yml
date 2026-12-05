@@ -14,15 +14,18 @@ services:
       timeout: 5s
       retries: 20
 
-  server:
-    image: ghcr.io/${GHCR_OWNER}/pluglms-server:${IMAGE_TAG}
+  # Single-container deploy: the Next.js app serves both the UI and the API.
+  app:
+    image: ghcr.io/${GHCR_OWNER}/pluglms:${IMAGE_TAG}
     build:
       context: .
-      dockerfile: apps/server/Dockerfile
+      dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
+    ports:
+      - "${APP_PORT:-8080}:3000"
     environment:
       NODE_ENV: production
       DATABASE_URL: ${DATABASE_URL}
@@ -38,17 +41,6 @@ services:
       PLUGNMEET_BASE_URL: ${PLUGNMEET_BASE_URL}
       PLUGNMEET_API_KEY: ${PLUGNMEET_API_KEY}
       PLUGNMEET_API_SECRET: ${PLUGNMEET_API_SECRET}
-
-  web:
-    image: ghcr.io/${GHCR_OWNER}/pluglms-web:${IMAGE_TAG}
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
-    restart: unless-stopped
-    depends_on:
-      - server
-    ports:
-      - "${APP_PORT:-8080}:80"
 
 volumes:
   pgdata:
