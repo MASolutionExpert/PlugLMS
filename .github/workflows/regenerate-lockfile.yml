@@ -1,0 +1,66 @@
+name: Regenerate Lockfile
+
+# One-off workflow: regenerates package-lock.json from package.json (npm ci ->
+# npm install --package-lock-only) on a clean Node 20 environment so the lockfile
+# exactly matches the committed dependency set (next 15.5.29), then commits it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_message:
+        description: 'Commit message for the regenerated lockfile'
+        required: false
+        default: 'chore: regenerate package-lock.json'
+\permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # PAT so the pushed commit can trigger downstream CI (GITHUB_TOKEN would not).
+          token: ${{ secrets.ACTIONPUSH_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Show versions
+        run: |
+          node -v
+          npm -v
+          grep '"version"' package.json | head -1
+          grep '"next"' package.json
+
+      - name: Regenerate lockfile from package.json
+        run: |
+          # Ensure the lockfile matches package.json exactly (adds/removes/updates
+          # entries and the top-level version fields) without touching node_modules.
+          npm install --package-lock-only
+
+      - name: Verify lockfile consistency and next version
+        run: |
+          npm ci
+          test "$(node -p "require('./package-lock.json').version")" = "$(node -p "require('./package.json').version")" || { echo 'lockfile/package version mismatch'; exit 1; }
+          test "$(node -p "require('./package-lock.json').packages[''].dependencies.next")" = '15.5.29' || { echo 'next not 15.5.29'; exit 1; }
+          echo 'Lockfile verified.'
+
+      - name: Commit regenerated lockfile
+        run: |
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor }}@users.noreply.github.com"
+          git add package-lock.json
+          if git diff --cached --quiet; then
+            echo 'No lockfile changes to commit.'
+          else
+            git commit -m "${{ github.event.inputs.commit_message }}"
+            git push origin HEAD:main
+          fi
