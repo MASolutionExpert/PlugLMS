@@ -1,4 +1,4 @@
-# ── Build stage ─────────────────────────────────────────────────────
+# ── Build stage ─────────────────────────────────────────
 FROM node:20-alpine AS build
 WORKDIR /app
 
@@ -7,15 +7,16 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # Install OpenSSL (Prisma needs it on Alpine)
 RUN apk add --no-cache openssl
 
-# Install exactly the locked dependencies
+# Install exactly the locked dependencies. allowScripts in package.json is
+# honored (npm 11) so Prisma's postinstall engine download is permitted.
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --allow-scripts=prisma --allow-scripts=@prisma/engines
 
 # Copy source and build
 COPY . .
 RUN npx prisma generate && npx next build
 
-# ── Runtime stage ───────────────────────────────────────────────────
+# ── Runtime stage ─────────────────────────────────────────────
 FROM node:20-alpine
 WORKDIR /app
 ENV NODE_ENV=production
@@ -30,6 +31,7 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
 COPY --from=build /app/prisma ./prisma
+COPY --from=build /app/prisma.config.ts ./prisma.config.ts
 COPY --from=build /app/next.config.mjs ./next.config.mjs
 COPY --from=build /app/tsconfig.json ./tsconfig.json
 
