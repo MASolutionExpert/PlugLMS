@@ -24,17 +24,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      # The lockfile is intentionally not committed (it exceeds the API commit limit),
-      # so a cached lock lookup would fail. Resolve dependencies from package.json ranges.
+          cache: 'npm'
+      # The lockfile is committed, so a cached npm install is reproducible.
       - name: Install dependencies
-        run: npm install
+        run: npm ci
       - name: Validate Prisma schema
-        run: npx prisma validate --schema apps/server/prisma/schema.prisma
-      - name: Build shared
-        run: npm run build:shared
-      - name: Build server
-        run: npm run build:server
-      - name: Build web
-        run: npm run build:web
+        run: npx prisma validate --schema prisma/schema.prisma
+      - name: Build
+        run: npm run build
       - name: Unit tests
         run: npm test
