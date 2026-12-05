@@ -25,7 +25,9 @@ jobs:
       - name: Commit and push
         run: |
           set -euo pipefail
-          if git diff --quiet -- package-lock.json; then
+          # git diff ignores untracked files, so use status: on a first run the
+          # lockfile does not exist yet and must still be committed.
+          if [ -z "$(git status --porcelain -- package-lock.json)" ]; then
             echo "package-lock.json is already up to date; nothing to commit."
             exit 0
           fi
