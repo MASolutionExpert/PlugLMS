@@ -2,25 +2,59 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Radio, Select, Space, Table, Tag, Typography, message,
+  Alert,
+  Button,
+  Card,
+  Descriptions,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Radio,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
 } from 'antd';
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { api } from '@/lib/api-client';
 
 const { Text } = Typography;
 
+/** Question type as stored on the server; the option shape mirrors the API. */
 type QuestionType = 'single' | 'multiple' | 'true_false' | 'short_text';
 
-interface ExamOption { id: number; label: string; }
-interface ExamQuestion {
-  id: number; position: number; prompt: string; type: string; score: number;
-  reference: string | null; explanation: string | null; options: ExamOption[];
+interface ExamOption {
+  id: number;
+  label: string;
 }
+
+interface ExamQuestion {
+  id: number;
+  position: number;
+  prompt: string;
+  type: string;
+  score: number;
+  reference: string | null;
+  explanation: string | null;
+  options: ExamOption[];
+}
+
 interface ExamView {
-  id: number; courseId: number; title: string; description: string | null;
-  status: 'draft' | 'scheduled' | 'open'; durationSeconds: number; maximumScore: number;
-  attemptLimit: number; timeLimitSeconds: number; shuffleQuestions: boolean;
-  questions: ExamQuestion[]; attempts: { total: number; graded: number; latestAwarded: number | null };
+  id: number;
+  courseId: number;
+  title: string;
+  description: string | null;
+  status: 'draft' | 'scheduled' | 'open';
+  durationSeconds: number;
+  maximumScore: number;
+  attemptLimit: number;
+  timeLimitSeconds: number;
+  shuffleQuestions: boolean;
+  questions: ExamQuestion[];
+  attempts: { total: number; graded: number; latestAwarded: number | null };
 }
 
 const STATUS_LABEL: Record<ExamView['status'], { text: string; color: string }> = {
@@ -28,8 +62,12 @@ const STATUS_LABEL: Record<ExamView['status'], { text: string; color: string }> 
   scheduled: { text: 'زمان‌بندی‌شده', color: 'blue' },
   open: { text: 'فعال', color: 'green' },
 };
+
 const TYPE_LABEL: Record<QuestionType, string> = {
-  single: 'تک‌گزینه‌ای', multiple: 'چندگزینه‌ای', true_false: 'درست/غلط', short_text: 'پاسخ کوتاه',
+  single: 'تک‌گزینه‌ای',
+  multiple: 'چندگزینه‌ای',
+  true_false: 'درست/غلط',
+  short_text: 'پاسخ کوتاه',
 };
 
 function apiErrorMessage(error: unknown, fallback: string): string {
@@ -37,8 +75,14 @@ function apiErrorMessage(error: unknown, fallback: string): string {
 }
 
 interface QuestionFormValues {
-  prompt: string; type: QuestionType; score: number; explanation?: string; reference?: string;
+  prompt: string;
+  type: QuestionType;
+  score: number;
+  explanation?: string;
+  reference?: string;
+  /** Single-choice / multiple-choice options authored in the form. */
   options?: Array<{ label: string; isCorrect: boolean }>;
+  /** True/false: the correct label ('درست' | 'غلط'); the two options are built from it. */
   correctLabel?: string;
 }
 
@@ -76,7 +120,8 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
     setCreating(true);
     try {
       const { data } = await api.post<{ item: ExamView }>(`/api/courses/${courseId}/exam`, {
-        title: values.title, status: 'draft',
+        title: values.title,
+        status: 'draft',
       });
       setExam(data.item);
       message.success('آزمون ساخته شد؛ اکنون سؤال‌ها را اضافه کنید');
@@ -108,12 +153,16 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
   const addQuestion = async () => {
     const values = await form.validateFields();
     const payload: Record<string, unknown> = {
-      prompt: values.prompt, type: values.type, score: values.score, explanation: values.explanation,
+      prompt: values.prompt,
+      type: values.type,
+      score: values.score,
+      explanation: values.explanation,
     };
     if (values.type === 'short_text') {
       payload.reference = values.reference;
       payload.options = [];
     } else if (values.type === 'true_false') {
+      // Exactly one of the two fixed options is marked correct.
       const correct = values.correctLabel === 'درست' ? 'درست' : 'غلط';
       payload.options = [
         { label: 'درست', isCorrect: correct === 'درست' },
@@ -125,7 +174,8 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
     setSavingQuestion(true);
     try {
       const { data } = await api.post<{ item: ExamView }>(
-        `/api/courses/${courseId}/exam/questions`, payload,
+        `/api/courses/${courseId}/exam/questions`,
+        payload,
       );
       setExam(data.item);
       message.success('سؤال افزوده شد');
@@ -141,8 +191,9 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
 
   const removeQuestion = async (questionId: number) => {
     try {
-      const { data } = await api.delete<{ item: ExamView }>(
-        `/api/courses/${courseId}/exam/questions`, { params: { questionId } },
+      const { data } = await api.pdlete<{ item: ExamView }>(
+        `/api/courses/${courseId}/exam/questions`,
+        { params: { questionId } },
       );
       setExam(data.item);
       message.success('سؤال حذف شد');
@@ -155,12 +206,16 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
     { title: '#', dataIndex: 'position', width: 56, render: (value: number) => value + 1 },
     { title: 'متن سؤال', dataIndex: 'prompt' },
     {
-      title: 'نوع', dataIndex: 'type', width: 120,
+      title: 'نوع',
+      dataIndex: 'type',
+      width: 120,
       render: (type: string) => TYPE_LABEL[type as QuestionType] ?? type,
     },
     { title: 'امتیاز', dataIndex: 'score', width: 80 },
     {
-      title: 'حذف', key: 'actions', width: 80,
+      title: 'حذف',
+      key: 'actions',
+      width: 80,
       render: (_: unknown, row: ExamQuestion) => (
         <Button danger type="link" icon={<DeleteOutlined />} onClick={() => void removeQuestion(row.id)}>
           حذف
@@ -178,7 +233,12 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
       <Card title="آزمون دوره" style={{ marginBottom: 16 }}>
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Text type="secondary">برای این دوره هنوز آزمونی ساخته نشده است.</Text>
-          <Button type="primary" icon={<PlusOutlined />} loading={creating} onClick={() => setCreateOpen(true)}>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            loading={creating}
+            onClick={() => setCreateOpen(true)}
+          >
             ساخت آزمون
           </Button>
           <Modal
@@ -251,7 +311,7 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
       </Space>
 
       <Modal
-        title="سؤال جدید"
+        tirle="سؤال جدید"
         open={questionOpen}
         onOk={addQuestion}
         onCancel={() => setQuestionOpen(false)}
