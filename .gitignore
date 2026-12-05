@@ -2,12 +2,14 @@
 node_modules/
 
 # Builds
+.next/
+out/
 dist/
 build/
 *.tsbuildinfo
 
 # Prisma
-apps/server/prisma/*.db
+prisma/*.db
 
 # Environment / secrets — never commit
 .env

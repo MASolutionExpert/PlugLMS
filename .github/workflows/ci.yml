@@ -30,6 +30,8 @@ jobs:
         run: npm ci
       - name: Validate Prisma schema
         run: npx prisma validate --schema prisma/schema.prisma
+      - name: Typecheck
+        run: npm run typecheck
       - name: Build
         run: npm run build
       - name: Unit tests
