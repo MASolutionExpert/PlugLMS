@@ -6,9 +6,6 @@ on:
 permissions:
   contents: write
 
-env:
-  GH_TOKEN: ${{ secrets.ACTIONPUSH_TOKEN }}
-
 jobs:
   upgrade-and-release:
     runs-on: ubuntu-latest
@@ -30,28 +27,17 @@ jobs:
           git config user.name "MASolutionExpert"
           git config user.email "MASolutionExpert@users.noreply.github.com"
 
-      - name: Commit source/config changes from sandbox upgrade
-        run: |
-          git add lib/prisma.ts prisma/schema.prisma prisma.config.ts tsconfig.json package.json next-env.d.ts
-          if git diff --cached --quiet; then
-            echo "No source changes to commit."
-          else
-            git commit -m "chore: upgrade to Next 16.5.0, React 19.3.1, Prisma 7.10.1 (latest stable)"
-          fi
-
-      - name: Regenerate package-lock.json from updated package.json
+      - name: Regenerate package-lock.json (no install scripts)
         run: |
           rm -f package-lock.json
-          npm install --no-audit --no-fund
-
-      - name: Verify key versions in lockfile
-        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          echo "--- exit: $? ---"
           node -e "const l=require('./package-lock.json');const p=l.packages;const g=(k)=>p['node_modules/'+k]&&p['node_modules/'+k].version;console.log('next',g('next'));console.log('react',g('react'));console.log('prisma',g('prisma'));console.log('@prisma/client',g('@prisma/client'));console.log('@prisma/adapter-pg',g('@prisma/adapter-pg'));if(g('next')!=='16.5.0'||g('@prisma/adapter-pg')!=='7.10.1'){console.error('Unexpected versions');process.exit(1);}"
 
       - name: Commit regenerated lockfile
         run: |
           git add package-lock.json
-          if git diff --cached --quert; then
+          if git diff --cached --quiet; then
             echo "Lockfile already up to date."
           else
             git commit -m "chore: regenerate package-lock.json for Next 16.5.0 / Prisma 7.10.1"
@@ -65,6 +51,8 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Create prerelease
+        env:
+          GH_TOKEN: ${{ secrets.ACTIONPUSH_TOKEN }}
         run: |
           set -e
           SHA=$(git rev-parse HEAD)
