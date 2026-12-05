@@ -1,1 +1,406 @@
-PLACEHOLDER_EXAMPANEL
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Descriptions,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Radio,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import { PlusOutlined, ReloadOutlined, DeleteOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { api } from '@/lib/api-client';
+
+const { Text } = Typography;
+
+/** Question type as stored on the server; the option shape mirrors the API. */
+type QuestionType = 'single' | 'multiple' | 'true_false' | 'short_text';
+
+interface ExamOption {
+  id: number;
+  label: string;
+}
+
+interface ExamQuestion {
+  id: number;
+  position: number;
+  prompt: string;
+  type: string;
+  score: number;
+  reference: string | null;
+  explanation: string | null;
+  options: ExamOption[];
+}
+
+interface ExamView {
+  id: number;
+  courseId: number;
+  title: string;
+  description: string | null;
+  status: 'draft' | 'scheduled' | 'open';
+  durationSeconds: number;
+  maximumScore: number;
+  attemptLimit: number;
+  timeLimitSeconds: number;
+  shuffleQuestions: boolean;
+  questions: ExamQuestion[];
+  attempts: { total: number; graded: number; latestAwarded: number | null };
+}
+
+const STATUS_LABEL: Record<ExamView['status'], { text: string; color: string }> = {
+  draft: { text: 'پیش‌نویس', color: 'default' },
+  scheduled: { text: 'زمان‌بندی‌شده', color: 'blue' },
+  open: { text: 'فعال', color: 'green' },
+};
+
+const TYPE_LABEL: Record<QuestionType, string> = {
+  single: 'تک‌گزینه‌ای',
+  multiple: 'چندگزینه‌ای',
+  true_false: 'درست/غلط',
+  short_text: 'پاسخ کوتاه',
+};
+
+function apiErrorMessage(error: unknown, fallback: string): string {
+  return (error as { response?: { data?: { error?: string } } })?.response?.data?.error || fallback;
+}
+
+interface QuestionFormValues {
+  prompt: string;
+  type: QuestionType;
+  score: number;
+  explanation?: string;
+  reference?: string;
+  options?: Array<{ label: string; isCorrect: boolean }>;
+}
+
+export default function ExamPanel({ courseId }: { courseId: string }) {
+  const [exam, setExam] = useState<ExamView | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [savingQuestion, setSavingQuestion] = useState(false);
+  const [questionOpen, setQuestionOpen] = useState(false);
+  const [form] = Form.useForm<QuestionFormValues>();
+  const [createForm] = Form.useForm<{ title: string }>();
+  const [selectedType, setSelectedType] = useState<QuestionType>('single');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get<{ item: ExamView }>(`/api/courses/${courseId}/exam`);
+      setExam(data.item);
+    } catch (error) {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (status !== 404) message.error(apiErrorMessage(error, 'بارگذاری آزمون ناموفق بود'));
+      setExam(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [courseId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const createExam = async () => {
+    const values = await createForm.validateFields();
+    setCreating(true);
+    try {
+      const { data } = await api.post<{ item: ExamView }>(`/api/courses/${courseId}/exam`, {
+        title: values.title,
+        status: 'draft',
+      });
+      setExam(data.item);
+      message.success('آزمون ساخته شد؛ اکنون سؤال‌ها را اضافه کنید');
+      setCreateOpen(false);
+      createForm.resetFields();
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'ساخت آزمون ناموفق بود'));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const changeStatus = async (status: ExamView['status']) => {
+    try {
+      const { data } = await api.patch<{ item: ExamView }>(`/api/courses/${courseId}/exam`, { status });
+      setExam(data.item);
+      message.success('وضعیت آزمون ذخیره شد');
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'ذخیره وضعیت ناموفق بود'));
+    }
+  };
+
+  const openQuestion = () => {
+    setSelectedType('single');
+    form.resetFields();
+    setQuestionOpen(true);
+  };
+
+  const addQuestion = async () => {
+    const values = await form.validateFields();
+    const payload: Record<string, unknown> = {
+      prompt: values.prompt,
+      type: values.type,
+      score: values.score,
+      explanation: values.explanation,
+    };
+    if (values.type === 'short_text') {
+      payload.reference = values.reference;
+      payload.options = [];
+    } else if (values.type === 'true_false') {
+      payload.options = [
+        { label: 'درست', isCorrect: values.options?.[0]?.label === 'درست' },
+        { label: 'غلط', isCorrect: values.options?.[1]?.label === 'غلط' },
+      ];
+    } else {
+      payload.options = values.options ?? [];
+    }
+    setSavingQuestion(true);
+    try {
+      const { data } = await api.post<{ item: ExamView }>(
+        `/api/courses/${courseId}/exam/questions`,
+        payload,
+      );
+      setExam(data.item);
+      message.success('سؤال افزوده شد');
+      setQuestionOpen(false);
+      form.resetFields();
+      setSelectedType('single');
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'افزودن سؤال ناموفق بود'));
+    } finally {
+      setSavingQuestion(false);
+    }
+  };
+
+  const removeQuestion = async (questionId: number) => {
+    try {
+      const { data } = await api.delete<{ item: ExamView }>(
+        `/api/courses/${courseId}/exam/questions`,
+        { params: { questionId } },
+      );
+      setExam(data.item);
+      message.success('سؤال حذف شد');
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'حذف سؤال ناموفق بود'));
+    }
+  };
+
+  const columns = [
+    { title: '#', dataIndex: 'position', width: 56, render: (value: number) => value + 1 },
+    { title: 'متن سؤال', dataIndex: 'prompt' },
+    {
+      title: 'نوع',
+      dataIndex: 'type',
+      width: 120,
+      render: (type: string) => TYPE_LABEL[type as QuestionType] ?? type,
+    },
+    { title: 'امتیاز', dataIndex: 'score', width: 80 },
+    {
+      title: 'حذف',
+      key: 'actions',
+      width: 80,
+      render: (_: unknown, row: ExamQuestion) => (
+        <Button danger type="link" icon={<DeleteOutlined />} onClick={() => void removeQuestion(row.id)}>
+          حذف
+        </Button>
+      ),
+    },
+  ];
+
+  if (loading && !exam) {
+    return <Card loading style={{ marginBottom: 16 }} />;
+  }
+
+  if (!exam) {
+    return (
+      <Card title="آزمون دوره" style={{ marginBottom: 16 }}>
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Text type="secondary">برای این دوره هنوز آزمونی ساخته نشده است.</Text>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            loading={creating}
+            onClick={() => setCreateOpen(true)}
+          >
+            ساخت آزمون
+          </Button>
+          <Modal
+            title="آزمون جدید"
+            open={createOpen}
+            onOk={createExam}
+            onCancel={() => setCreateOpen(false)}
+            okText="ساخت آزمون"
+            cancelText="انصراف"
+            confirmLoading={creating}
+          >
+            <Form form={createForm} layout="vertical">
+              <Form.Item
+                label="عنوان آزمون"
+                name="title"
+                rules={[{ required: true, message: 'عنوان آزمون را وارد کنید' }]}
+              >
+                <Input placeholder="مثلاً آزمون پایان دوره" />
+              </Form.Item>
+            </Form>
+          </Modal>
+        </Space>
+      </Card>
+    );
+  }
+
+  return (
+    <Card
+      title={<span><QuestionCircleOutlined /> آزمون: {exam.title}</span>}
+      style={{ marginBottom: 16 }}
+      extra={
+        <Space>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+            به‌روزرسانی
+          </Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openQuestion}>
+            سؤال جدید
+          </Button>
+        </Space>
+      }
+    >
+      <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <Descriptions column={2} size="small" bordered>
+          <Descriptions.Item label="وضعیت">
+            <Select
+              value={exam.status}
+              style={{ width: 150 }}
+              onChange={(value) => void changeStatus(value as ExamView['status'])}
+              options={[
+                { value: 'draft', label: 'پیش‌نویس' },
+                { value: 'scheduled', label: 'زمان‌بندی‌شده' },
+                { value: 'open', label: 'فعال' },
+              ]}
+            />
+          </Descriptions.Item>
+          <Descriptions.Item label="سؤال‌ها">{exam.questions.length} سؤال</Descriptions.Item>
+          <Descriptions.Item label="حداکثر امتیاز">{exam.maximumScore}</Descriptions.Item>
+          <Descriptions.Item label="مدت آزمون">{Math.round(exam.durationSeconds / 60)} دقیقه</Descriptions.Item>
+          <Descriptions.Item label="تعداد تلاش مجاز">{exam.attemptLimit}</Descriptions.Item>
+          <Descriptions.Item label="ترتیب تصادفی">
+            {exam.shuffleQuestions ? <Tag color="green">فعال</Tag> : <Tag>غیرفعال</Tag>}
+          </Descriptions.Item>
+        </Descriptions>
+
+        {exam.questions.length === 0 ? (
+          <Alert type="info" showIcon message="هنوز سؤالی اضافه نشده است؛ با دکمه «سؤال جدید» شروع کنید." />
+        ) : (
+          <Table rowKey="id" columns={columns} dataSource={exam.questions} pagination={false} />
+        )}
+      </Space>
+
+      <Modal
+        title="سؤال جدید"
+        open={questionOpen}
+        onOk={addQuestion}
+        onCancel={() => setQuestionOpen(false)}
+        okText="افزودن سؤال"
+        cancelText="انصراف"
+        confirmLoading={savingQuestion}
+      >
+        <Form form={form} layout="vertical" initialValues={{ type: 'single', score: 10 }}>
+          <Form.Item
+            label="متن سؤال"
+            name="prompt"
+            rules={[{ required: true, message: 'متن سؤال را وارد کنید' }]}
+          >
+            <Input.TextArea rows={2} placeholder="متن سؤال را بنویسید" />
+          </Form.Item>
+          <Space size="middle" style={{ width: '100%' }}>
+            <Form.Item label="نوع سؤال" name="type" style={{ minWidth: 150 }}>
+              <Select
+                onChange={(value) => setSelectedType(value as QuestionType)}
+                options={[
+                  { value: 'single', label: 'تک‌گزینه‌ای' },
+                  { value: 'multiple', label: 'چندگزینه‌ای' },
+                  { value: 'true_false', label: 'درست/غلط' },
+                  { value: 'short_text', label: 'پاسخ کوتاه' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item
+              label="امتیاز"
+              name="score"
+              rules={[{ required: true, message: 'امتیاز را وارد کنید' }]}
+            >
+              <InputNumber min={0} max={1000} style={{ width: 120 }} />
+            </Form.Item>
+          </Space>
+
+          {selectedType === 'short_text' ? (
+            <Form.Item
+              label="پاسخ مرجع"
+              name="reference"
+              rules={[{ required: true, message: 'پاسخ مرجع را وارد کنید' }]}
+            >
+              <Input placeholder="پاسخ صحیح (مقایسه بدون حساسیت به بزرگی و کوچکی)" />
+            </Form.Item>
+          ) : selectedType === 'true_false' ? (
+            <Form.Item label="گزینه صحیح" name={['options']} initialValue={[{ label: 'درست' }, { label: 'غلط' }]}>
+              <Radio.Group
+                options={[
+                  { value: 'درست', label: 'درست' },
+                  { value: 'غلط', label: 'غلط' },
+                ]}
+              />
+            </Form.Item>
+          ) : (
+            <Form.List name="options" initialValue={[{ label: '' }, { label: '' }]}>
+              {(fields, { add, remove }) => (
+                <Space direction="vertical" style={{ width: '100%' }}>
+                  <Text type="secondary">
+                    {selectedType === 'multiple'
+                      ? 'گزینه‌های صحیح را علامت بزنید (چند گزینه مجاز است).'
+                      : 'فقط یک گزینه صحیح انتخاب کنید.'}
+                  </Text>
+                  {fields.map((field) => (
+                    <Space key={field.key} style={{ display: 'flex', width: '100%' }} align="center">
+                      <Form.Item
+                        name={[field.name, 'label']}
+                        rules={[{ required: true, message: 'متن گزینه را وارد کنید' }]}
+                        style={{ flex: 1, marginBottom: 0, minWidth: 260 }}
+                      >
+                        <Input placeholder={`گزینه ${field.name + 1}`} />
+                      </Form.Item>
+                      <Form.Item name={[field.name, 'isCorrect']} valuePropName="checked" style={{ marginBottom: 0 }}>
+                        <Radio>صحیح</Radio>
+                      </Form.Item>
+                      {fields.length > 2 && (
+                        <Button danger type="link" icon={<DeleteOutlined />} onClick={() => remove(field.name)} />
+                      )}
+                    </Space>
+                  ))}
+                  {fields.length < 6 && (
+                    <Button type="dashed" onClick={() => add({ label: '', isCorrect: false })} block>
+                      افزودن گزینه
+                    </Button>
+                  )}
+                </Space>
+              )}
+            </Form.List>
+          )}
+
+          <Form.Item label="توضیح (اختیاری)" name="explanation">
+            <Input.TextArea rows={2} placeholder="توضیحی که پس از تصحیح نشان داده می‌شود" />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </Card>
+  );
+}
