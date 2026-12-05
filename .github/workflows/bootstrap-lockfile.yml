@@ -1,0 +1,36 @@
+name: Bootstrap lockfile
+
+# One-off bootstrap. The environment that prepared the Next.js monolith could
+# not upload a 225 KB file to the repository, so the lockfile is generated here
+# by the same Node/npm major version CI uses and committed by the runner.
+# Deleted immediately after it has run once.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  lockfile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Generate package-lock.json
+        run: npm install --package-lock-only --no-audit --no-fund
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- package-lock.json; then
+            echo "package-lock.json is already up to date; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          git commit -m "Commit the npm lockfile for the Next.js monolith"
+          git push origin HEAD:main
