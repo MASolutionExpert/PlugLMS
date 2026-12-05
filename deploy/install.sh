@@ -29,7 +29,8 @@ if [ ! -f .env ]; then
   PGPASS="$(gen)"
   SUPER_PASS="$(gen)"
   ENC_KEY="$(hex32)"
-  IMAGE_TAG="$(sed -n 's/.*\"version\": *\"\\([^\\\"]*\\)\".*/\\1/p' package.json | head -1)"
+  # Read the image tag from package.json (falls back below if not found).
+  IMAGE_TAG="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)"
   IMAGE_TAG="${IMAGE_TAG:-0.2.0-alpha.1}"
   GHCR_OWNER="MASolutionExpert"
   cat > .env <<EOF
