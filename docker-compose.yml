@@ -1,25 +1,46 @@
+# =============================================================================
+#  PlugLMS — single-stack deployment
+#
+#  The application is one container: the same Next.js process serves the UI and
+#  the API and owns the `/api/health` probe. PostgreSQL runs beside it; the app
+#  runs `prisma migrate deploy` and the idempotent seed before `next start`.
+#
+#  Minimal `.env` values (normally written by deploy/install.sh):
+#     GHCR_OWNER=MASolutionExpert
+#     IMAGE_TAG=0.2.0-alpha.7
+#     APP_PORT=8080
+#     DATABASE_URL=postgresql://user:password@db:5432/pluglms?schema=public
+#     JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, SETTINGS_ENCRYPTION_KEY
+#     SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: pluglms
+
 services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:-pluglms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env before starting the stack}
+      POSTGRES_DB: ${POSTGRES_DB:-pluglms}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-pluglms} -d $${POSTGRES_DB:-pluglms}"]
       interval: 5s
       timeout: 5s
       retries: 20
 
-  # Single-container deploy: the Next.js app serves both the UI and the API.
   app:
-    image: ghcr.io/${GHCR_OWNER}/pluglms:${IMAGE_TAG}
+    # Single-container deploy: the Next.js app serves both the UI and the API.
+    image: ghcr.io/${GHCR_OWNER:-MASolutionExpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.7}
     build:
       context: .
       dockerfile: Dockerfile
+    # A PID-1 init (tini is also present in the node image) reaps zombies and
+    # forwards SIGTERM to `next start`, so a restart is clean.
+    init: true
     restart: unless-stopped
     depends_on:
       db:
@@ -28,21 +49,36 @@ services:
       - "${APP_PORT:-8080}:3000"
     environment:
       NODE_ENV: production
-      DATABASE_URL: ${DATABASE_URL}
-      # Public base URL; join links sent to participants are built from it.
-      APP_ORIGIN: ${APP_ORIGIN}
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
-      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY}
-      SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME}
-      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD}
-      SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE}
-      SMS_PROVIDER: ${SMS_PROVIDER}
-      KAVENEGAR_API_KEY: ${KAVENEGAR_API_KEY}
-      KAVENEGAR_SENDER: ${KAVENEGAR_SENDER}
-      PLUGNMEET_BASE_URL: ${PLUGNMEET_BASE_URL}
-      PLUGNMEET_API_KEY: ${PLUGNMEET_API_KEY}
-      PLUGNMEET_API_SECRET: ${PLUGNMEET_API_SECRET}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env before starting the stack}
+      # Public base URL; participant join links are built from it.
+      APP_ORIGIN: ${APP_ORIGIN:-}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET must be set in .env before starting the stack}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set in .env before starting the stack}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?SETTINGS_ENCRYPTION_KEY must be set in .env before starting the stack}
+      SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME:-superadmin}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
+      SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE:-}
+      SMS_PROVIDER: ${SMS_PROVIDER:-console}
+      KAVENEGAR_API_KEY: ${KAVENEGAR_API_KEY:-}
+      KAVENEGAR_SENDER: ${KAVENEGAR_SENDER:-}
+      PLUGNMEET_BASE_URL: ${PLUGNMEET_BASE_URL:-}
+      PLUGNMEET_API_KEY: ${PLUGNMEET_API_KEY:-}
+      PLUGNMEET_API_SECRET: ${PLUGNMEET_API_SECRET:-}
+      MAINTENANCE_INTERVAL_HOURS: ${MAINTENANCE_INTERVAL_HOURS:-6}
+      MAINTENANCE_ENABLED: ${MAINTENANCE_ENABLED:-true}
+    healthcheck:
+      # The container is unhealthy only when the app answers anything other than
+      # 200 or when the HTTP server itself cannot connect. The app answers 200
+      # (and reports the database separately) as soon as it can serve requests.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
 volumes:
   pgdata:

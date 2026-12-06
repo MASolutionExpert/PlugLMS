@@ -56,20 +56,33 @@ sees only their own courses.
 
 ## Server installation (install bundle)
 
-Prerequisite: Linux with **Docker** and **Docker Compose**.
+Everything a fresh Ubuntu/Debian server needs is installed by one command. The script
+installs Docker Engine and the Compose plugin when they are missing, generates a `.env` with
+random secrets, pulls the release image, starts the stack and waits for the app to answer
+`/api/health`. Re-running the same command upgrades an existing install without touching the
+stored `.env`.
 
 ```bash
 # 1) Download the install bundle (from this repo's Releases, or clone it)
 git clone https://github.com/MASolutionExpert/PlugLMS.git
 cd PlugLMS
 
-# 2) Run the installer (it generates a .env with random secrets)
-bash deploy/install.sh
+# 2) Run the installer as root (sudo is not required when already root)
+sudo bash deploy/install.sh
 ```
 
-The install script: checks prerequisites → generates `.env` with random secrets → builds and starts
-the containers (PostgreSQL + the Next.js app) → applies migrations, seeds the super admin and starts
-the server → prints the URL and login credentials.
+Optional flags:
+
+```bash
+sudo bash deploy/install.sh --status            # what is running right now
+sudo bash deploy/install.sh --image-tag 0.2.0-alpha.9   # pin a release tag
+```
+
+The installer: installs Docker + Compose if needed → creates `.env` with random secrets (or
+keeps the existing one) → pulls the image (`ghcr.io/<owner>/pluglms:<tag>`) → starts PostgreSQL
+and the Next.js app → waits for health → prints the URL and login details. The container itself
+runs `prisma migrate deploy → seed → next start` as a fail-fast startup command, so the schema
+and the super-admin account are created on first boot.
 
 - App: `http://SERVER_IP:8080`
 - Health endpoint: `http://SERVER_IP:8080/api/health`

@@ -4,6 +4,12 @@ on:
   release:
     types: [published]
 
+# A re-published release event re-runs the image build; never run two builds for
+# the same tag concurrently (they would race to push the same tag).
+concurrency:
+  group: release-images-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
   packages: write
@@ -38,14 +44,40 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Single-container deploy: the Next.js app serves both the UI and the API.
+      # One immutable image per release tag; `latest` points at the exact same
+      # digest so a floating pull cannot drift from an operator-pinned tag.
       - name: Build & push image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
           push: true
+          build-args: |
+            PLUGLMS_VERSION=${{ github.ref_name }}
           tags: |
             ghcr.io/${{ steps.norm.outputs.owner_lc }}/pluglms:${{ steps.norm.outputs.ver }}
             ghcr.io/${{ steps.norm.outputs.owner_lc }}/pluglms:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=PlugLMS
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Fail loudly if the tag is not retrievable; a silently-broken image must
+      # never reach an operator's server.
+      - name: Verify the pushed tag is pullable
+        env:
+          OWNER_LC: ${{ steps.norm.outputs.owner_lc }}
+          VER_LC: ${{ steps.norm.outputs.ver }}
+        run: |
+          for i in 1 2 3; do
+            if docker buildx imagetools inspect "ghcr.io/${OWNER_LC}/pluglms:${VER_LC}" > /dev/null; then
+              echo "Verified ghcr.io/${OWNER_LC}/pluglms:${VER_LC} is pullable."
+              exit 0
+            fi
+            echo "Attempt ${i} failed; retrying in 15s..."
+            sleep 15
+          done
+          echo "::error::The image tag was not retrievable after the push."
+          exit 1
