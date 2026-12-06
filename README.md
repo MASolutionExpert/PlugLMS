@@ -56,9 +56,13 @@ sees only their own courses.
 
 ## Server installation (install bundle)
 
-Everything a fresh Ubuntu/Debian server needs is installed by one command. The script
-installs Docker Engine and the Compose plugin when they are missing, generates a `.env` with
-random secrets, pulls the release image, starts the stack and waits for the app to answer
+Everything a fresh Ubuntu/Debian server needs is installed by one command. Before the menu is
+shown the script prepares the host completely: it installs the base packages it relies on
+(`ca-certificates`, `curl`, `gnupg`, `jq`, `openssl`, `tar`, `gzip`, `coreutils`, `procps`,
+`iproute2`), then Docker Engine with the **Compose v2** and **buildx** plugins from the
+official Docker repository (falling back to the official `get.docker.com` installer on hosts
+the repository does not cover) and waits for the daemon to answer. It then generates a `.env`
+with random secrets, pulls the release image, starts the stack and waits for the app to answer
 `/api/health`. Re-running the same command upgrades an existing install without touching the
 stored `.env`.
 
@@ -71,7 +75,8 @@ cd PlugLMS
 sudo bash deploy/install.sh
 ```
 
-With no flags on a terminal the script opens an interactive menu:
+With no flags on a terminal the script prepares the host first (packages, Docker Engine,
+Compose plugin) and then opens an interactive menu:
 
 ```
   1) Install / repair this host
@@ -95,11 +100,11 @@ sudo bash deploy/install.sh --status                    # what is running right 
 sudo bash deploy/install.sh --menu                      # open the menu explicitly
 ```
 
-The installer: installs Docker + Compose if needed → creates `.env` with random secrets (or
-keeps the existing one) → pulls the image (`ghcr.io/<owner>/pluglms:<tag>`) → starts PostgreSQL
-and the Next.js app → waits for health → prints the URL and login details. The container itself
-runs `prisma migrate deploy → seed → next start` as a fail-fast startup command, so the schema
-and the super-admin account are created on first boot.
+The installer: installs the host packages + Docker + Compose if needed → creates `.env` with
+random secrets (or keeps the existing one) → pulls the image (`ghcr.io/<owner>/pluglms:<tag>`)
+→ starts PostgreSQL and the Next.js app → waits for health → prints the URL and login details.
+The container itself runs `prisma migrate deploy → seed → next start` as a fail-fast startup
+command, so the schema and the super-admin account are created on first boot.
 
 - App: `http://SERVER_IP:8080`
 - Health endpoint: `http://SERVER_IP:8080/api/health`
