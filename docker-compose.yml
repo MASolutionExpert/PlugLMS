@@ -9,7 +9,7 @@
 #
 #  Minimal `.env` values (normally written by deploy/install.sh):
 #     GHCR_OWNER=masolutionexpert
-#     IMAGE_TAG=0.2.0-alpha.8
+#     IMAGE_TAG=0.2.0-alpha.9
 #     APP_PORT=8080
 #     DATABASE_URL=postgresql://user:password@127.0.0.1:5432/pluglms?schema=public
 #     JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, SETTINGS_ENCRYPTION_KEY
@@ -23,7 +23,7 @@ services:
     # Single-container deploy: the Next.js app serves both the UI and the API.
     # Docker only accepts lowercase repository paths; deploy/install.sh
     # normalizes GHCR_OWNER in .env before the stack is started.
-    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.8}
+    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.9}
     build:
       context: .
       dockerfile: Dockerfile

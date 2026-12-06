@@ -11,7 +11,9 @@ project owner and cannot be changed without their approval.
 1. Every code change must be committed and pushed to the `main` branch of the GitHub repository
    immediately, so a saved version of the current changes always exists.
 2. Every new release is published with a **Prerelease** version number
-   (e.g. `v0.2.0-alpha.1`, `v0.3.0-rc.1`).
+   (e.g. `v0.2.0-alpha.1`, `v0.3.0-rc.1`). **Every change — however small — is released as its own
+   new Prerelease** (no batched releases), so it reaches GitHub and can be applied on the server
+   immediately; a change is not delivered until its Prerelease exists.
 3. The project owner installs and tests the Prerelease on the **real server** and gives approval.
 4. Only after the owner approves, that version is recorded and published as **Stable/Latest**.
 5. Versioning follows [SemVer](https://semver.org/): breaking change → Major, new feature → Minor,

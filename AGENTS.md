@@ -5,7 +5,8 @@ Every agent working on this repository must:
 1. **Before any change**, read `PROJECT_RULES.md` in full; that file is the official project
    charter and compliance with it is mandatory.
 2. The most important rules, summarized:
-   - Every change is committed and pushed to `main` immediately; releases are **Prerelease** and
+   - Every change is committed and pushed to `main` immediately and **shipped as its own new
+     Prerelease** (never as a bare commit only), so the owner can apply it on the server; releases
      become **Stable** only after the owner approves and tests on a real server.
    - Database is **PostgreSQL only**. The project is a **single Next.js monolith**: pages under
      `app/`, API route handlers under `app/api/**/route.ts`, shared server code in `lib/`, Prisma

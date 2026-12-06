@@ -12,9 +12,9 @@ webinars, SMS OTP login, and full access control (RBAC).
 ## Project charter
 
 Release, development and security rules are recorded in [`PROJECT_RULES.md`](PROJECT_RULES.md) and
-are mandatory for everyone. Summary: every change is pushed immediately; releases are
-**Prerelease**, the owner tests on a real server, and only after approval does a version become
-**Stable**. No fake/demo features are built — everything is built from the root.
+are mandatory for everyone. Summary: every change is pushed immediately and **released as its own new Prerelease**, so it can
+be applied on the server; the owner tests on a real server, and only after approval does a version
+become **Stable**. No fake/demo features are built — everything is built from the root.
 
 **Language policy:** all developer-facing content (docs, comments, CI, Dockerfiles, scripts,
 commits, release notes) is written in **English**. The product's end-user interface (`app/`
@@ -94,7 +94,7 @@ run or a provisioning script should use:
 ```bash
 sudo bash deploy/install.sh --yes                       # install/repair, no prompts
 sudo bash deploy/install.sh --upgrade                   # pull the tag and recreate
-sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.8
+sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.9
                                                         # upgrade to a specific tag
 sudo bash deploy/install.sh --status                    # what is running right now
 sudo bash deploy/install.sh --menu                      # open the menu explicitly

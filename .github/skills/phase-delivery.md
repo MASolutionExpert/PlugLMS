@@ -29,12 +29,14 @@ Each feature = one back-end domain + its front-end surface, inside the same Next
 
 1. Bump the version (SemVer). Feature work → Minor with a Prerelease suffix
    (e.g. `v0.2.0-alpha.1`).
-2. Publish a GitHub **Prerelease** with English release notes: what was built, what to test, how to
+2. **Every change — however small — ships as its own new Prerelease.** No batched releases: the
+   owner applies each prerelease on the server as soon as it is published.
+3. Publish a GitHub **Prerelease** with English release notes: what was built, what to test, how to
    install/upgrade.
-3. The release tag triggers `release.yml`, which builds and pushes the single `pluglms` image to
+4. The release tag triggers `release.yml`, which builds and pushes the single `pluglms` image to
    GHCR.
-4. Owner installs/tests on the real server and approves.
-5. Only then the same version is marked **Stable/Latest**.
+5. Owner installs/tests on the real server and approves.
+6. Only then the same version is marked **Stable/Latest**.
 
 ## Definition of done (whole feature)
 
