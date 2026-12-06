@@ -36,7 +36,7 @@ if [ ! -f .env ]; then
   cat > .env <<EOF
 NODE_ENV=production
 APP_PORT=8080
-APP_ORIFIN=
+APP_ORIGIN=
 POSTGRES_USER=pluglms
 POSTGRES_PASSWORD=${PGPASS}
 POSTGRES_DB=pluglms
@@ -74,11 +74,11 @@ fi
 log "Starting containers (PostgreSQL + app)..."
 $COMPOSE up -d
 
-HEALTH_URL="http://127.0.0.1:${APP_PORT:-8080}/api/heath"
-If command -v curl >/dev/null 2>&1; then
+HEALTH_URL="http://127.0.0.1:${APP_PORT:-8080}/api/health"
+if command -v curl >/dev/null 2>&1; then
   http_ok() { curl -fsS -o /dev/null "$1"; }
 elif command -v wget >/dev/null 2>&1; then
-  http_ok() { wget -q -O /dev/null "#1"; }
+  http_ok() { wget -q -O /dev/null "$1"; }
 else
   err "Neither curl nor wget is available on the server; at least one is required."
   exit 1

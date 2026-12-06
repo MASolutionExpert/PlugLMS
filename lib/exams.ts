@@ -135,6 +135,76 @@ export async function getExamView(courseId: number): Promise<ExamView | null> {
   };
 }
 
+export interface ParticipantExamSummary {
+  examId: number;
+  courseId: number;
+  courseTitle: string;
+  title: string;
+  description: string | null;
+  durationSeconds: number;
+  maximumScore: number;
+  attemptLimit: number;
+  questionCount: number;
+  /** Attempts the participant has already spent (submitted or graded; in-progress ones do not count). */
+  usedAttempts: number;
+  /** True while an attempt of this participant is still open, so the UI offers "resume" instead of "start". */
+  inProgress: boolean;
+  latestAwarded: number | null;
+  latestPercentage: number | null;
+}
+
+/**
+ * Open exams of the courses a participant is enrolled in — the participant read path.
+ *
+ * Questions are deliberately not returned here: a participant must not receive the answer key or
+ * the explanations before submitting. Everything about answering lives behind
+ * POST /api/exams/[examId]/attempts, which returns a shuffled snapshot without grading fields.
+ */
+export async function listOpenExamsForUser(userId: number): Promise<ParticipantExamSummary[]> {
+  const exams = await prisma.exam.findMany({
+    where: {
+      status: 'open',
+      course: { participants: { some: { userId } } },
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    include: {
+      course: { select: { id: true, title: true } },
+      _count: { select: { questions: true } },
+      attempts: {
+        where: { userId },
+        orderBy: [{ attemptNumber: 'desc' }],
+        select: { status: true, awarded: true, total: true },
+      },
+    },
+  });
+
+  return exams.map((exam) => {
+    const graded = exam.attempts.filter((attempt) => attempt.status === 'graded');
+    const usedAttempts = exam.attempts.filter((attempt) => attempt.status !== 'in_progress').length;
+    // Newest graded attempt wins (same ordering rule the operator report uses).
+    const latest = graded[0] ?? null;
+    const percentage =
+      latest && latest.total && latest.total > 0
+        ? Math.round(((latest.awarded ?? 0) / latest.total) * 10000) / 100
+        : null;
+    return {
+      examId: exam.id,
+      courseId: exam.course.id,
+      courseTitle: exam.course.title,
+      title: exam.title,
+      description: exam.description,
+      durationSeconds: exam.durationSeconds,
+      maximumScore: exam.maximumScore,
+      attemptLimit: exam.attemptLimit,
+      questionCount: exam._count.questions,
+      usedAttempts,
+      inProgress: exam.attempts.some((attempt) => attempt.status === 'in_progress'),
+      latestAwarded: latest?.awarded ?? null,
+      latestPercentage: percentage,
+    };
+  });
+}
+
 /** Display-ordered questions with their options as ExamQuestionLike rows. */
 function gradedQuestionRows(
   questions: Array<{
@@ -294,16 +364,21 @@ export async function submitAttempt(input: {
   const order = ((attempt.snapshotOrder as number[]) ?? []);
   const snapshotQuestions = order.map((index) => attempt.exam.questions[index]).filter(Boolean);
   const visibleIds = new Set(snapshotQuestions.map((question) => question.id));
-  for (const answer of input.answers) {
-    if (!visibleIds.has(answer.questionId)) continue;
-    const payload: SubmittedAnswer = answer.text
-      ? { selected: answer.selected, text: answer.text }
-      : { selected: answer.selected };
-    await prisma.examAttemptAnswer.upsert({
-      where: { attemptId_questionId: { attemptId: attempt.id, questionId: answer.questionId } },
-      update: { answer: payload as object, updatedAt: new Date() },
-      create: { attemptId: attempt.id, questionId: answer.questionId, answer: payload as object },
+  // Persist every submitted answer in a single transaction (one round-trip per answer, but atomic
+  // and without the per-call overhead of N separate Prisma invocations).
+  const accepted = input.answers.filter((answer) => visibleIds.has(answer.questionId));
+  if (accepted.length > 0) {
+    const writes = accepted.map((answer) => {
+      const payload: SubmittedAnswer = answer.text
+        ? { selected: answer.selected, text: answer.text }
+        : { selected: answer.selected };
+      return prisma.examAttemptAnswer.upsert({
+        where: { attemptId_questionId: { attemptId: attempt.id, questionId: answer.questionId } },
+        update: { answer: payload as object, updatedAt: new Date() },
+        create: { attemptId: attempt.id, questionId: answer.questionId, answer: payload as object },
+      });
     });
+    await prisma.$transaction(writes);
   }
 
   const { rows: stored, awarded, total, percentage } = await prisma.$transaction(async (tx) => {

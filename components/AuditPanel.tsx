@@ -28,8 +28,10 @@ export default function AuditPanel() {
   const [actionFilter, setActionFilter] = useState('');
   const [nextCursor, setNextCursor] = useState<number | null>(null);
 
+  // Cursor pagination: an explicit reset=false appends the next page to the running list so the
+  // operator can walk the trail without losing earlier rows. Any filter change resets the list.
   const load = useCallback(
-    async (cursor: number | null, action: string) => {
+    async (cursor: number | null, action: string, reset = true) => {
       setLoading(true);
       try {
         const query = new URLSearchParams();
@@ -37,7 +39,7 @@ export default function AuditPanel() {
         if (cursor !== null) query.set('cursor', String(cursor));
         query.set('limit', '50');
         const { data } = await api.get<AuditPageResponse>(`/api/audit?${query.toString()}`);
-        setEntries(data.items);
+        setEntries((current) => (reset ? data.items : [...current, ...data.items]));
         setNextCursor(data.nextCursor);
       } catch (error) {
         const status = (error as { response?: { status?: number } })?.response?.status;
@@ -108,7 +110,9 @@ export default function AuditPanel() {
         <Table rowKey="id" columns={columns} dataSource={entries} pagination={false} loading={loading} />
         <Space>
           {nextCursor !== null ? (
-            <Button onClick={() => void load(nextCursor, actionFilter.trim())}>بار بعدی</Button>
+            <Button loading={loading} onClick={() => void load(nextCursor, actionFilter.trim(), false)}>
+              بار بعدی
+            </Button>
           ) : null}
           <Text type="secondary">
             {entries.length > 0

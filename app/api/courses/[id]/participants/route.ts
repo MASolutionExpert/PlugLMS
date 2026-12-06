@@ -33,37 +33,58 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   let alreadyInCourse = 0;
   let usersCreated = 0;
 
-  for (const phone of valid) {
-    let user = await prisma.user.findUnique({ where: { phone } });
-    if (!user) {
-      user = await prisma.user.create({
-        data: {
-          fullName: displayPhone(phone),
-          phone,
-          isActive: true,
-          roles: participantRole ? { create: [{ role: { connect: { id: participantRole.id } } }] } : undefined,
-        },
-      });
-      usersCreated += 1;
-    }
+  // Load everything the loop needs in two queries, then write in a single transaction. The old
+  // version issued one SELECT + up to three writes per phone, which multiplied latency by the size
+  // of a pasted Excel column.
+  const phones = valid;
+  const existingUsers = await prisma.user.findMany({ where: { phone: { in: phones } } });
+  const userByPhone = new Map(existingUsers.map((user) => [user.phone, user]));
 
-    const membership = await prisma.courseParticipant.findUnique({
-      where: { courseId_userId: { courseId, userId: user.id } },
-    });
-    if (membership) {
+  const missingPhones = phones.filter((phone) => !userByPhone.has(phone));
+  const createdUsers = missingPhones.length > 0
+    ? await prisma.$transaction(
+        missingPhones.map((phone) => prisma.user.create({
+          data: {
+            fullName: displayPhone(phone),
+            phone,
+            isActive: true,
+            roles: participantRole ? { create: [{ role: { connect: { id: participantRole.id } } }] } : undefined,
+          },
+        })),
+      )
+    : [];
+  for (const user of createdUsers) userByPhone.set(user.phone, user);
+  usersCreated = createdUsers.length;
+
+  const memberships = await prisma.courseParticipant.findMany({
+    where: { courseId, userId: { in: [...userByPhone.values()].map((user) => user.id) } },
+  });
+  const memberUserIds = new Set(memberships.map((membership) => membership.userId));
+
+  const accessWrites: Array<{ phone: string; token: string }> = [];
+  for (const phone of phones) {
+    const user = userByPhone.get(phone);
+    if (!user) continue;
+    if (memberUserIds.has(user.id)) {
       alreadyInCourse += 1;
     } else {
-      await prisma.courseParticipant.create({ data: { courseId, userId: user.id } });
+      memberUserIds.add(user.id);
       added += 1;
     }
-
     // One access link per phone per course; re-importing keeps the existing link valid.
-    await prisma.courseAccessToken.upsert({
-      where: { courseId_phone: { courseId, phone } },
-      update: {},
-      create: { courseId, phone, token: makeAccessToken() },
-    });
+    accessWrites.push({ phone, token: makeAccessToken() });
   }
+
+  await prisma.$transaction([
+    ...[...userByPhone.values()]
+      .filter((user) => !memberships.some((membership) => membership.userId === user.id))
+      .map((user) => prisma.courseParticipant.create({ data: { courseId, userId: user.id } })),
+    ...accessWrites.map((write) => prisma.courseAccessToken.upsert({
+      where: { courseId_phone: { courseId, phone: write.phone } },
+      update: {},
+      create: { courseId, phone: write.phone, token: write.token },
+    })),
+  ]);
 
   await logAudit({
     userId: guard.auth.sub,

@@ -15,7 +15,8 @@ async function examOfCourse(courseId: number) {
  * Renumber the remaining questions of an exam into a gapless 0..n-1 order after a delete, so the
  * `@@unique([examId, position])` constraint can never be violated by the next added question
  * (the create path uses `count` as the next position). Updates run in ascending order so each
- * target position is already free.
+ * target position is already free. The writes are batched into one transaction so renumbering an
+ * n-question exam costs one round-trip instead of n.
  */
 async function renumberQuestions(examId: number) {
   const remaining = await prisma.examQuestion.findMany({
@@ -23,11 +24,13 @@ async function renumberQuestions(examId: number) {
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
     select: { id: true, position: true },
   });
-  for (const [index, question] of remaining.entries()) {
-    if (question.position !== index) {
-      await prisma.examQuestion.update({ where: { id: question.id }, data: { position: index } });
-    }
-  }
+  const moves = remaining
+    .map((question, index) => ({ id: question.id, position: index }))
+    .filter((move, index) => remaining[index].position !== index);
+  if (moves.length === 0) return;
+  await prisma.$transaction(
+    moves.map((move) => prisma.examQuestion.update({ where: { id: move.id }, data: { position: move.position } })),
+  );
 }
 
 /** POST /api/courses/[id]/exam/questions — add a question to the course exam (exams.manage) */

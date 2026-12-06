@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Button, Card, Empty, Layout, Space, Tag, Typography, message } from 'antd';
-import { LogoutOutlined, PlayCircleOutlined } from '@ant-design/icons';
+import { Button, Card, Empty, Layout, Space, Tabs, Tag, Typography, message } from 'antd';
+import { LogoutOutlined, PlayCircleOutlined, FileTextOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '@/lib/api-client';
-import { clearSession, getSession, type SessionUser } from '@/lib/session';
+import { can, clearSession, getSession, type SessionUser } from '@/lib/session';
+import ParticipantExamPanel from '@/components/ParticipantExamPanel';
 
 const { Header, Content } = Layout;
 const { Title, Text } = Typography;
@@ -93,40 +94,55 @@ export default function MyCoursesPage() {
         </Space>
       </Header>
       <Content style={{ padding: 24 }}>
-        {courses.length === 0 && !loading ? (
-          <Empty description="هنوز در هیچ دوره‌ای ثبت نشده‌اید" />
-        ) : (
-          <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-            {courses.map((course) => {
-              const status = STATUS_LABEL[course.status] ?? { text: course.status, color: 'default' };
-              return (
-                <Card key={course.id} loading={loading}>
-                  <Space direction="vertical" style={{ width: '100%' }}>
-                    <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                      <Title level={5} style={{ margin: 0 }}>
-                        {course.title}
-                      </Title>
-                      <Tag color={status.color}>{status.text}</Tag>
-                    </Space>
-                    {course.description ? <Text type="secondary">{course.description}</Text> : null}
-                    <Text type="secondary">
-                      شروع: {course.startsAt ? dayjs(course.startsAt).format('YYYY/MM/DD HH:mm') : '—'}
-                    </Text>
-                    <Button
-                      type="primary"
-                      icon={<PlayCircleOutlined />}
-                      disabled={!course.canJoin}
-                      loading={joiningId === course.id}
-                      onClick={() => void join(course.id)}
-                    >
-                      ورود به کلاس
-                    </Button>
+        <Tabs
+          items={[
+            {
+              key: 'courses',
+              label: 'دوره‌های من',
+              children:
+                courses.length === 0 && !loading ? (
+                  <Empty description="هنوز در هیچ دوره‌ای ثبت نشده‌اید" />
+                ) : (
+                  <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                    {courses.map((course) => {
+                      const status = STATUS_LABEL[course.status] ?? { text: course.status, color: 'default' };
+                      return (
+                        <Card key={course.id} loading={loading}>
+                          <Space direction="vertical" style={{ width: '100%' }}>
+                            <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                              <Title level={5} style={{ margin: 0 }}>
+                                {course.title}
+                              </Title>
+                              <Tag color={status.color}>{status.text}</Tag>
+                            </Space>
+                            {course.description ? <Text type="secondary">{course.description}</Text> : null}
+                            <Text type="secondary">
+                              شروع: {course.startsAt ? dayjs(course.startsAt).format('YYYY/MM/DD HH:mm') : '—'}
+                            </Text>
+                            <Button
+                              type="primary"
+                              icon={<PlayCircleOutlined />}
+                              disabled={!course.canJoin}
+                              loading={joiningId === course.id}
+                              onClick={() => void join(course.id)}
+                            >
+                              ورود به کلاس
+                            </Button>
+                          </Space>
+                        </Card>
+                      );
+                    })}
                   </Space>
-                </Card>
-              );
-            })}
-          </Space>
-        )}
+                ),
+            },
+            // The participant exam-taking flow (phase 5 closes the phase 3 participant-side gap).
+            {
+              key: 'exams',
+              label: <span><FileTextOutlined /> آزمون‌های من</span>,
+              children: <ParticipantExamPanel />,
+            },
+          ]}
+        />
       </Content>
     </Layout>
   );
