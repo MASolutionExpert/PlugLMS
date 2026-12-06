@@ -100,18 +100,21 @@ sudo bash deploy/install.sh --status                    # what is running right 
 sudo bash deploy/install.sh --menu                      # open the menu explicitly
 ```
 
-The installer: installs the host packages + Docker + Compose if needed → creates `.env` with
-random secrets (or keeps the existing one) → pulls the image (`ghcr.io/<owner>/pluglms:<tag>`)
-→ starts PostgreSQL and the Next.js app → waits for health → prints the URL and login details.
+The installer: installs the host packages + Docker + Compose if needed → installs PostgreSQL as a
+host package and starts it as a host service → creates `.env` with random secrets (or keeps the
+existing one) → pulls the image (`ghcr.io/<owner>/pluglms:<tag>`) → starts the Next.js app →
+waits for health → prints the URL and login details.
 Docker only accepts lowercase repository paths, so the image owner and tag are normalized
 before the pull and the corrected values are written back to `.env`; an `.env` written by an
 older installer is repaired automatically instead of failing the pull.
 The container itself runs `prisma migrate deploy → seed → next start` as a fail-fast startup
 command, so the schema and the super-admin account are created on first boot.
-The PostgreSQL image is pulled from Docker Hub and, when that registry refuses the pull
-(HTTP 403 on some networks), from the public mirrors `mirror.gcr.io` and `public.ecr.aws`.
-The reference that worked is written to `.env` as `POSTGRES_IMAGE`, so the stack always
-uses the image that was actually downloaded.
+The database is **not** a container: PostgreSQL is installed with the distribution package
+manager (`apt`/`dnf`/`yum`/`apk`), runs as a host service on `127.0.0.1:5432` and stores its
+data in the host's own PostgreSQL data directory. The installer creates the application role
+and database (`POSTGRES_USER` / `POSTGRES_DB`) and points `DATABASE_URL` at the local server,
+so no database image is ever pulled from a registry. If `DATABASE_URL` points to a database
+outside this host, that external server is used as it is and no local database is managed.
 
 - App: `http://SERVER_IP:8080`
 - Health endpoint: `http://SERVER_IP:8080/api/health`

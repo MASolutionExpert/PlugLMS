@@ -7,7 +7,11 @@
 #      coreutils, procps, iproute2
 #    * Docker Engine + the Compose v2 and buildx plugins (official Docker
 #      repository, with get.docker.com as the fallback)
-#    * the container stack: PostgreSQL (named volume) + the Next.js app
+#    * PostgreSQL as a host package: the server is installed with the
+#      distribution package manager, started as a host service and the
+#      application role/database are created on it
+#    * the container stack: the Next.js app, connected to the local
+#      PostgreSQL over 127.0.0.1
 #    * the release image from GHCR (owner and tag normalized to lowercase,
 #      because Docker rejects uppercase repository paths)
 #    * schema, seed and initial super-admin: the container runs
@@ -45,15 +49,14 @@ DEFAULT_TAG="0.2.0-alpha.8"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.3.2"
-# Docker Hub refuses anonymous pulls from some networks (HTTP 403). The
-# PostgreSQL image is therefore pulled from a list of public registries and the
-# reference that worked is stored in .env as POSTGRES_IMAGE.
-POSTGRES_IMAGE_DEFAULT="postgres:16-alpine"
-POSTGRES_IMAGE_MIRRORS=(
-  "mirror.gcr.io/library/postgres:16-alpine"
-  "public.ecr.aws/docker/library/postgres:16-alpine"
-)
+INSTALLER_VERSION="1.4.0"
+# The database is a host package, not a container: the application connects to
+# it over the loopback interface, so no database image is ever pulled.
+DB_HOST="127.0.0.1"
+DB_PORT="5432"
+# 1 when DATABASE_URL points to a PostgreSQL server outside this host; the
+# local service is then neither installed nor managed.
+DB_EXTERNAL=0
 
 if [[ -t 1 ]]; then
   C_BLUE=$'\033[1;34m'; C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'
@@ -433,6 +436,18 @@ env_set() {
   chmod 600 "${ENV_FILE}" 2>/dev/null || true
 }
 
+# Removes a key from the environment file (used to clean up keys that older
+# installer versions wrote).
+env_unset() {
+  local key="$1" tmp
+  [[ -f "${ENV_FILE}" ]] || return 0
+  tmp="$(mktemp)"
+  grep -vE "^${key}=" "${ENV_FILE}" > "${tmp}" || true
+  cat "${tmp}" > "${ENV_FILE}"
+  rm -f "${tmp}"
+  chmod 600 "${ENV_FILE}" 2>/dev/null || true
+}
+
 # Docker rejects a repository path that contains uppercase letters, so an
 # older .env (GHCR_OWNER=MASolutionExpert) can never be pulled. The owner is
 # normalized in place, which repairs the .env instead of only the pull.
@@ -510,7 +525,7 @@ write_fresh_env() {
     printf 'POSTGRES_USER=pluglms\n'
     printf 'POSTGRES_PASSWORD=%s\n' "${pg_pass}"
     printf 'POSTGRES_DB=pluglms\n'
-    printf 'DATABASE_URL=postgresql://pluglms:%s@db:5432/pluglms?schema=public\n\n' "${pg_pass}"
+    printf 'DATABASE_URL=postgresql://pluglms:%s@127.0.0.1:5432/pluglms?schema=public\n\n' "${pg_pass}"
     printf '# JWT and settings encryption\n'
     printf 'JWT_ACCESS_SECRET=%s\n' "$(rand_secret)"
     printf 'JWT_REFRESH_SECRET=%s\n' "$(rand_secret)"
@@ -533,7 +548,6 @@ write_fresh_env() {
     printf '# Container image\n'
     printf 'IMAGE_TAG=%s\n' "${tag}"
     printf 'GHCR_OWNER=%s\n' "${DEFAULT_GHCR_OWNER}"
-    printf 'POSTGRES_IMAGE=%s\n' "${POSTGRES_IMAGE_DEFAULT}"
   } > "${ENV_FILE}"
   chmod 600 "${ENV_FILE}"
   umask 022
@@ -592,6 +606,7 @@ ensure_env() {
   [[ -n "${APP_PORT}" ]] || { APP_PORT="8080"; env_set APP_PORT "${APP_PORT}"; }
   IMAGE_TAG="$(env_get IMAGE_TAG)"
   normalize_image_owner
+  normalize_database_target
 }
 
 # ---------------------------------------------------------------------------
@@ -675,6 +690,350 @@ preflight() {
 }
 
 # ---------------------------------------------------------------------------
+# PostgreSQL on the host
+# ---------------------------------------------------------------------------
+# PostgreSQL is installed like any other server program: the distribution
+# package manager installs it, the host runs it as a service and the installer
+# creates the application role and database. The application container only
+# talks to it over 127.0.0.1, so no database image has to be pulled from a
+# registry and no data volume has to be managed by Docker.
+
+# Percent-encodes a value for use in a database URL.
+url_encode() {
+  local raw="$1"
+  if have jq; then
+    printf '%s' "${raw}" | jq -sRr @uri
+    return 0
+  fi
+  local out="" i c
+  for (( i = 0; i < ${#raw}; i++ )); do
+    c="${raw:i:1}"
+    case "${c}" in
+      [A-Za-z0-9.~_-]) out+="${c}" ;;
+      *) out+=$(printf '%%%02X' "'${c}") ;;
+    esac
+  done
+  printf '%s' "${out}"
+}
+
+# Decodes a percent-encoded value taken from a database URL.
+url_decode() {
+  local raw="$1" out="" i hex
+  raw="${raw//+/ }"
+  for (( i = 0; i < ${#raw}; i++ )); do
+    if [[ "${raw:i:1}" == "%" && "${raw:i+1:2}" =~ ^[0-9A-Fa-f]{2}$ ]]; then
+      printf -v hex '%b' "\\x${raw:i+1:2}"
+      out+="${hex}"
+      i=$((i + 2))
+    else
+      out+="${raw:i:1}"
+    fi
+  done
+  printf '%s' "${out}"
+}
+
+# Quotes a value as a SQL string literal.
+sql_quote() {
+  local s="$1"
+  s="${s//\'/\'\'}"
+  printf "'%s'" "${s}"
+}
+
+# Splits a PostgreSQL URL into its parts (DB_URL_USER, DB_URL_PASSWORD,
+# DB_URL_HOST, DB_URL_PORT, DB_URL_NAME).
+parse_database_url() {
+  local url="$1" rest userinfo hostport name
+  DB_URL_USER=""; DB_URL_PASSWORD=""; DB_URL_HOST=""; DB_URL_PORT=""; DB_URL_NAME=""
+  [[ -n "${url}" ]] || return 0
+  rest="${url#*://}"
+  rest="${rest%%\?*}"
+  userinfo=""
+  if [[ "${rest}" == *"@"* ]]; then
+    # The password may contain an unencoded '@', so the user information ends
+    # at the last '@' of the URL.
+    userinfo="${rest%@*}"
+    rest="${rest##*@}"
+  fi
+  if [[ "${userinfo}" == *":"* ]]; then
+    DB_URL_USER="$(url_decode "${userinfo%%:*}")"
+    DB_URL_PASSWORD="$(url_decode "${userinfo#*:}")"
+  else
+    DB_URL_USER="$(url_decode "${userinfo}")"
+  fi
+  hostport="${rest%%/*}"
+  if [[ "${rest}" == *"/"* ]]; then
+    name="${rest#*/}"
+  else
+    name=""
+  fi
+  if [[ "${hostport}" == *":"* ]]; then
+    DB_URL_HOST="${hostport%%:*}"
+    DB_URL_PORT="${hostport##*:}"
+  else
+    DB_URL_HOST="${hostport}"
+  fi
+  DB_URL_NAME="$(url_decode "${name}")"
+}
+
+# True when the local PostgreSQL server accepts connections.
+postgres_ready() {
+  have pg_isready || return 1
+  pg_isready -h "${DB_HOST}" -p "${DB_PORT}" -q >/dev/null 2>&1
+}
+
+# Starts the PostgreSQL service with whichever init system the host uses.
+start_postgres_service() {
+  local rc=0
+  # The RHEL family keeps the data directory in a separate setup step.
+  if have postgresql-setup; then
+    postgresql-setup initdb >/dev/null 2>&1 || true
+  fi
+  if have systemctl; then
+    systemctl enable postgresql >/dev/null 2>&1 || true
+    systemctl start postgresql >/dev/null 2>&1 && return 0
+    rc=$?
+  fi
+  if have service; then
+    service postgresql start >/dev/null 2>&1 && return 0
+    rc=$?
+  fi
+  if have pg_ctlcluster; then
+    local ver
+    for ver in 16 15 14 13 12; do
+      pg_ctlcluster "${ver}" main start >/dev/null 2>&1 && return 0
+    done
+  fi
+  return "${rc}"
+}
+
+# Waits until the local PostgreSQL server accepts connections.
+wait_for_postgres() {
+  local i=0
+  while (( i < 30 )); do
+    postgres_ready && return 0
+    sleep 2
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Runs a SQL file as the PostgreSQL superuser.
+psql_as_postgres() {
+  local file="$1" rc=0
+  if [[ "$(id -un)" == "postgres" ]]; then
+    psql -v ON_ERROR_STOP=1 -t -A -f "${file}" || rc=$?
+  elif have runuser && id postgres >/dev/null 2>&1; then
+    runuser -u postgres -- psql -v ON_ERROR_STOP=1 -t -A -f "${file}" || rc=$?
+  elif have su && id postgres >/dev/null 2>&1; then
+    su postgres -s /bin/sh -c "psql -v ON_ERROR_STOP=1 -t -A -f '${file}'" || rc=$?
+  else
+    err "cannot run PostgreSQL commands as the postgres user"
+    return 1
+  fi
+  return "${rc}"
+}
+
+# Runs one SQL statement as the PostgreSQL superuser and prints its output.
+psql_query_as_postgres() {
+  local sql="$1" file rc=0 out=""
+  file="$(mktemp /tmp/pluglms-pgq-XXXXXX.sql)"
+  chmod 644 "${file}"
+  printf '%s\n' "${sql}" > "${file}"
+  out="$(psql_as_postgres "${file}")" || rc=$?
+  rm -f "${file}"
+  [[ "${rc}" -eq 0 ]] || return "${rc}"
+  printf '%s' "${out}"
+}
+
+# Creates (or updates) the application role and the application database.
+ensure_database_objects() {
+  local db_user db_pass db_name role_q pass_q db_q file
+  db_user="$(env_get POSTGRES_USER)"; db_user="${db_user:-pluglms}"
+  db_name="$(env_get POSTGRES_DB)"; db_name="${db_name:-pluglms}"
+  db_pass="$(env_get POSTGRES_PASSWORD)"
+  if [[ -z "${db_pass}" ]]; then
+    err "POSTGRES_PASSWORD is empty in ${ENV_FILE}; the database role cannot be created"
+    return 1
+  fi
+  if ! printf '%s' "${db_user}" | grep -Eq '^[A-Za-z_][A-Za-z0-9_$]*$'; then
+    err "invalid PostgreSQL user name: ${db_user}"
+    return 1
+  fi
+  if ! printf '%s' "${db_name}" | grep -Eq '^[A-Za-z_][A-Za-z0-9_$]*$'; then
+    err "invalid PostgreSQL database name: ${db_name}"
+    return 1
+  fi
+  role_q="$(sql_quote "${db_user}")"
+  pass_q="$(sql_quote "${db_pass}")"
+  db_q="$(sql_quote "${db_name}")"
+
+  file="$(mktemp /tmp/pluglms-pg-XXXXXX.sql)"
+  chmod 644 "${file}"
+  {
+    printf 'DO $pluglms$\n'
+    printf 'BEGIN\n'
+    printf '  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN\n' "${role_q}"
+    printf '    CREATE ROLE %s LOGIN PASSWORD %s;\n' "${db_user}" "${pass_q}"
+    printf '  ELSE\n'
+    printf '    ALTER ROLE %s LOGIN PASSWORD %s;\n' "${db_user}" "${pass_q}"
+    printf '  END IF;\n'
+    printf 'END\n'
+    printf '$pluglms$;\n'
+  } > "${file}"
+  if ! psql_as_postgres "${file}"; then
+    rm -f "${file}"
+    err "the PostgreSQL role ${db_user} could not be created"
+    return 1
+  fi
+  rm -f "${file}"
+
+  # CREATE DATABASE cannot run inside a transaction, so it is issued directly.
+  if [[ "$(psql_query_as_postgres "SELECT 1 FROM pg_database WHERE datname = ${db_q};" | tr -d '[:space:]')" != "1" ]]; then
+    file="$(mktemp /tmp/pluglms-pg-XXXXXX.sql)"
+    chmod 644 "${file}"
+    printf 'CREATE DATABASE %s OWNER %s;\n' "${db_name}" "${db_user}" > "${file}"
+    if ! psql_as_postgres "${file}"; then
+      rm -f "${file}"
+      err "the PostgreSQL database ${db_name} could not be created"
+      return 1
+    fi
+    rm -f "${file}"
+  fi
+
+  file="$(mktemp /tmp/pluglms-pg-XXXXXX.sql)"
+  chmod 644 "${file}"
+  printf 'GRANT ALL ON SCHEMA public TO %s;\n' "${db_user}" > "${file}"
+  if ! psql_as_postgres "${file}"; then
+    rm -f "${file}"
+    warn "the public schema of ${db_name} could not be granted to ${db_user}"
+    return 1
+  fi
+  rm -f "${file}"
+  ok "the PostgreSQL role ${db_user} and database ${db_name} are ready"
+}
+
+# Makes sure the application can connect over the loopback interface with its
+# password. Some distributions ship an "ident" rule for 127.0.0.1, which would
+# reject the password authentication of the application.
+ensure_pg_hba_rule() {
+  local db_user db_name hba_file line tmp
+  db_user="$(env_get POSTGRES_USER)"; db_user="${db_user:-pluglms}"
+  db_name="$(env_get POSTGRES_DB)"; db_name="${db_name:-pluglms}"
+  hba_file="$(psql_query_as_postgres "SHOW hba_file;" 2>/dev/null | tr -d '[:space:]')"
+  [[ -n "${hba_file}" && -f "${hba_file}" ]] || return 0
+  line="host ${db_name} ${db_user} 127.0.0.1/32 md5"
+  if grep -qF "${line}" "${hba_file}"; then
+    return 0
+  fi
+  tmp="$(mktemp)"
+  {
+    printf '# PlugLMS installer: password access for the application role\n'
+    printf '%s\n' "${line}"
+    cat "${hba_file}"
+  } > "${tmp}"
+  cat "${tmp}" > "${hba_file}"
+  rm -f "${tmp}"
+  psql_query_as_postgres "SELECT pg_reload_conf();" >/dev/null 2>&1 || true
+  ok "the PostgreSQL access rule for ${db_user} was added to ${hba_file}"
+}
+
+# Installs the PostgreSQL server package (host install, not a container).
+install_postgres_server() {
+  step "Installing PostgreSQL"
+  case "${PKG_MANAGER}" in
+    apt)
+      # PostgreSQL 16 is preferred when the distribution repository offers it.
+      local candidate=""
+      candidate="$(apt-cache policy postgresql-16 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+      if [[ -n "${candidate}" && "${candidate}" != "(none)" ]]; then
+        pkg_install postgresql-16 && return 0
+      fi
+      pkg_install postgresql
+      ;;
+    dnf|yum) pkg_install postgresql-server postgresql ;;
+    apk)     pkg_install postgresql postgresql-client ;;
+    *) err "no supported package manager; install PostgreSQL manually"; return 1 ;;
+  esac
+}
+
+# Installs the PostgreSQL client tools (psql, pg_dump).
+install_postgres_client() {
+  case "${PKG_MANAGER}" in
+    apt) pkg_install postgresql-client ;;
+    dnf|yum) pkg_install postgresql ;;
+    apk) pkg_install postgresql-client ;;
+    *) : ;;
+  esac
+}
+
+# Prepares the database: host package, running service and database objects.
+ensure_database() {
+  step "Preparing PostgreSQL"
+  install_postgres_client || warn "the PostgreSQL client tools could not be installed; backups may not work"
+  if [[ "${DB_EXTERNAL}" == "1" ]]; then
+    note "DATABASE_URL points to a PostgreSQL server outside this host; the local service is not managed"
+    return 0
+  fi
+  install_postgres_server || die "PostgreSQL could not be installed on this host"
+  if ! postgres_ready; then
+    info "starting the PostgreSQL service"
+    start_postgres_service || true
+    if ! wait_for_postgres; then
+      err "the PostgreSQL service did not accept connections on ${DB_HOST}:${DB_PORT}"
+      if have journalctl; then
+        note "recent PostgreSQL logs:"
+        journalctl -u postgresql --no-pager -n 30 2>/dev/null || true
+      fi
+      return 1
+    fi
+  fi
+  ok "PostgreSQL is running on ${DB_HOST}:${DB_PORT}"
+  ensure_database_objects || die "the application database could not be prepared"
+  ensure_pg_hba_rule || warn "the PostgreSQL access rule could not be checked"
+}
+
+# Reads DATABASE_URL, decides between the local and an external database and
+# repairs an .env written by an older installer (host "db").
+normalize_database_target() {
+  local url host user pass name port enc_pass new_url
+  url="$(env_get DATABASE_URL)"
+  [[ -n "${url}" ]] || return 0
+  # An .env written by an older installer can still carry a database image
+  # reference; the database is a host package now, so the key is dropped.
+  [[ -n "$(env_get POSTGRES_IMAGE)" ]] && env_unset POSTGRES_IMAGE
+  parse_database_url "${url}"
+  host="${DB_URL_HOST}"
+  user="${DB_URL_USER}"
+  pass="${DB_URL_PASSWORD}"
+  name="${DB_URL_NAME}"
+  port="${DB_URL_PORT}"
+  case "${host}" in
+    ""|db|localhost|127.0.0.1|::1)
+      DB_EXTERNAL=0
+      ;;
+    *)
+      DB_EXTERNAL=1
+      note "DATABASE_URL points to the external PostgreSQL server '${host}'; the local database is not managed"
+      return 0
+      ;;
+  esac
+  # The local database is the only supported target: the host name of the
+  # connection is always the loopback interface.
+  if [[ "${host}" != "${DB_HOST}" || "${port}" != "${DB_PORT}" ]]; then
+    note "the database host in ${ENV_FILE} is updated from '${host:-unknown}' to ${DB_HOST}"
+  fi
+  env_set POSTGRES_USER "${user:-pluglms}"
+  env_set POSTGRES_DB "${name:-pluglms}"
+  [[ -n "${pass}" ]] && env_set POSTGRES_PASSWORD "${pass}"
+  enc_pass="$(url_encode "${pass:-$(env_get POSTGRES_PASSWORD)}")"
+  new_url="postgresql://$(url_encode "${user:-pluglms}"):${enc_pass}@${DB_HOST}:${DB_PORT}/${name:-pluglms}?schema=public"
+  if [[ "${new_url}" != "${url}" ]]; then
+    env_set DATABASE_URL "${new_url}"
+    note "DATABASE_URL in ${ENV_FILE} now points to the local PostgreSQL service"
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # stack lifecycle
 # ---------------------------------------------------------------------------
 app_container_id() {
@@ -698,44 +1057,6 @@ service_container_state() {
   docker inspect --format '{{.State.Status}}' "${cid}" 2>/dev/null || printf 'unknown'
 }
 
-# Pulls the PostgreSQL image, falling back to the public mirrors when Docker
-# Hub refuses the pull (HTTP 403). The reference that worked is written to
-# .env, so docker compose uses exactly the image that was downloaded.
-ensure_postgres_image() {
-  step "Preparing the PostgreSQL image"
-  local configured="" candidates=() image
-  configured="$(env_get POSTGRES_IMAGE)"
-  # A reference that the operator configured by hand (an internal registry, a
-  # pinned version) is tried first and is never overwritten unless it cannot
-  # be obtained.
-  if [[ -n "${configured}" ]]; then
-    candidates+=("${configured}")
-  fi
-  for image in "${POSTGRES_IMAGE_DEFAULT}" "${POSTGRES_IMAGE_MIRRORS[@]}"; do
-    if [[ "${image}" != "${configured}" ]]; then
-      candidates+=("${image}")
-    fi
-  done
-  for image in "${candidates[@]}"; do
-    if docker image inspect "${image}" >/dev/null 2>&1; then
-      ok "PostgreSQL image is present locally: ${image}"
-      [[ "${image}" == "${configured}" ]] || env_set POSTGRES_IMAGE "${image}"
-      return 0
-    fi
-  done
-  for image in "${candidates[@]}"; do
-    info "pulling ${image}"
-    if docker pull "${image}"; then
-      ok "pulled ${image}"
-      [[ "${image}" == "${configured}" ]] || env_set POSTGRES_IMAGE "${image}"
-      return 0
-    fi
-    warn "could not pull ${image}"
-  done
-  err "the PostgreSQL image could not be pulled from Docker Hub or any mirror"
-  note "set POSTGRES_IMAGE in ${ENV_FILE} to a reachable image reference and run the installer again"
-  return 1
-}
 
 fetch_image() {
   step "Pulling the release image"
@@ -779,7 +1100,7 @@ start_stack() {
   # compose may report success even when an image could not be pulled, so the
   # containers are checked directly before the script waits for the health.
   local service state
-  for service in db app; do
+  for service in app; do
     state="$(service_container_state "${service}")"
     if [[ "${state}" != "running" && "${state}" != "created" && "${state}" != "restarting" ]]; then
       err "the ${service} container is not running (state: ${state})"
@@ -813,7 +1134,7 @@ wait_for_health() {
     # A container that exited will never become healthy: fail now instead of
     # waiting for the whole health timeout.
     local service
-    for service in db app; do
+    for service in app; do
       status="$(service_container_state "${service}")"
       if [[ "${status}" == "exited" || "${status}" == "dead" ]]; then
         err "the ${service} container stopped before the app became healthy (${status})"
@@ -847,6 +1168,15 @@ show_status() {
   info "configured image tag: ${tag:-unknown}"
   info "configured app port: ${port:-unknown}"
   info "super-admin username: ${admin:-unknown}"
+  if have pg_isready; then
+    if pg_isready -h "${DB_HOST}" -p "${DB_PORT}" -q >/dev/null 2>&1; then
+      info "PostgreSQL: accepting connections on ${DB_HOST}:${DB_PORT}"
+    else
+      warn "PostgreSQL: not accepting connections on ${DB_HOST}:${DB_PORT}"
+    fi
+  else
+    info "PostgreSQL: pg_isready is not installed on this host"
+  fi
 }
 
 print_summary() {
@@ -880,7 +1210,7 @@ do_install() {
   bootstrap_host
   preflight
   ensure_env
-  ensure_postgres_image || die "the PostgreSQL image could not be prepared"
+  ensure_database || die "PostgreSQL could not be prepared on this host"
   fetch_image || die "the configured image tag could not be pulled; adjust IMAGE_TAG or --image-tag and try again"
   start_stack || die "the containers could not be started"
   wait_for_health || die "the application did not become healthy"
@@ -902,6 +1232,7 @@ do_update() {
   [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
   IMAGE_TAG="$(env_get IMAGE_TAG)"
   normalize_image_owner
+  normalize_database_target
   APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
   if confirm "Back up the database before updating?" "yes"; then
     do_backup || warn "backup failed; continuing with the update"
@@ -909,7 +1240,7 @@ do_update() {
   if [[ "${IMAGE_TAG}" == "${current}" ]]; then
     note "the configured tag is already ${IMAGE_TAG}; recreating it anyway"
   fi
-  ensure_postgres_image || die "the PostgreSQL image could not be prepared"
+  ensure_database || die "PostgreSQL could not be prepared on this host"
   fetch_image || die "could not pull the release image; adjust IMAGE_TAG or --image-tag and try again"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the update"
@@ -921,29 +1252,37 @@ do_status() {
 }
 
 do_logs() {
-  step "Container logs (last 100 lines, app + db)"
+  step "Container logs (last 100 lines, app)"
   detect_compose || die "Docker Compose is required"
-  COMPOSE_PROJECT_NAME=pluglms compose logs --tail 100 || true
+  COMPOSE_PROJECT_NAME=pluglms compose logs --tail 100 app || true
+  if have journalctl; then
+    step "PostgreSQL logs (last 50 lines)"
+    journalctl -u postgresql --no-pager -n 50 2>/dev/null || true
+  fi
 }
 
 do_backup() {
   step "Backing up the database"
   detect_compose || return 1
   mkdir -p "${BACKUP_DIR}"
-  local stamp out cid
+  local stamp out host port db_user db_pass db_name
   stamp="$(date +%Y%m%d-%H%M%S)"
   out="${BACKUP_DIR}/pluglms-${stamp}.sql"
-  cid="$(docker ps --filter "label=com.docker.compose.project=pluglms" \
-                    --filter "label=com.docker.compose.service=db" \
-                    --format '{{.ID}}' | head -n 1)"
-  if [[ -z "${cid}" ]]; then
-    err "the database container is not running; nothing to back up"
+  parse_database_url "$(env_get DATABASE_URL)"
+  host="${DB_URL_HOST:-${DB_HOST}}"
+  port="${DB_URL_PORT:-${DB_PORT}}"
+  db_user="${DB_URL_USER:-pluglms}"
+  db_pass="${DB_URL_PASSWORD:-$(env_get POSTGRES_PASSWORD)}"
+  db_name="${DB_URL_NAME:-pluglms}"
+  if ! have pg_dump; then
+    err "pg_dump is not installed on this host; install the PostgreSQL client tools first"
     return 1
   fi
-  local db_user db_name
-  db_user="$(env_get POSTGRES_USER)"; db_user="${db_user:-pluglms}"
-  db_name="$(env_get POSTGRES_DB)"; db_name="${db_name:-pluglms}"
-  if docker exec "${cid}" pg_dump -U "${db_user}" -d "${db_name}" > "${out}"; then
+  if ! pg_isready -h "${host}" -p "${port}" -q >/dev/null 2>&1; then
+    err "the PostgreSQL server on ${host}:${port} is not accepting connections; nothing to back up"
+    return 1
+  fi
+  if PGPASSWORD="${db_pass}" pg_dump -h "${host}" -p "${port}" -U "${db_user}" -d "${db_name}" > "${out}"; then
     ok "database written to ${out}"
     return 0
   fi
@@ -974,7 +1313,8 @@ do_rollback() {
   env_set IMAGE_TAG "${target}"
   IMAGE_TAG="${target}"
   detect_compose || die "Docker Compose is required"
-  ensure_postgres_image || die "the PostgreSQL image could not be prepared"
+  normalize_database_target
+  ensure_database || die "PostgreSQL could not be prepared on this host"
   fetch_image || die "could not pull the target image"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the rollback"
@@ -991,7 +1331,7 @@ print_banner() {
   fi
   printf '\n'
   printf '%s%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
-  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.3.1}"
+  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.4.0}"
   printf '%s%s %s%s\n' "$C_BLUE" '  image tag' "$C_OFF" "${banner_tag:-<not installed>}"
   printf '%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
   printf '\n'

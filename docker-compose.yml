@@ -2,14 +2,16 @@
 #  PlugLMS — single-stack deployment
 #
 #  The application is one container: the same Next.js process serves the UI and
-#  the API and owns the `/api/health` probe. PostgreSQL runs beside it; the app
-#  runs `prisma migrate deploy` and the idempotent seed before `next start`.
+#  the API and owns the `/api/health` probe. PostgreSQL is not a container:
+#  deploy/install.sh installs it on the host as a package and runs it as a
+#  host service, and the app reaches it over 127.0.0.1 through the host
+#  network.
 #
 #  Minimal `.env` values (normally written by deploy/install.sh):
 #     GHCR_OWNER=masolutionexpert
 #     IMAGE_TAG=0.2.0-alpha.8
 #     APP_PORT=8080
-#     DATABASE_URL=postgresql://user:password@db:5432/pluglms?schema=public
+#     DATABASE_URL=postgresql://user:password@127.0.0.1:5432/pluglms?schema=public
 #     JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, SETTINGS_ENCRYPTION_KEY
 #     SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD
 # ─────────────────────────────────────────────────────────────────────────────
@@ -17,23 +19,6 @@
 name: pluglms
 
 services:
-  db:
-    # The reference is written by deploy/install.sh (POSTGRES_IMAGE). It points
-    # to a public mirror when Docker Hub refuses the pull with HTTP 403.
-    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-pluglms}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env before starting the stack}
-      POSTGRES_DB: ${POSTGRES_DB:-pluglms}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-pluglms} -d $${POSTGRES_DB:-pluglms}"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
   app:
     # Single-container deploy: the Next.js app serves both the UI and the API.
     # Docker only accepts lowercase repository paths; deploy/install.sh
@@ -46,13 +31,14 @@ services:
     # forwards SIGTERM to `next start`, so a restart is clean.
     init: true
     restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
-    ports:
-      - "${APP_PORT:-8080}:3000"
+    # The host network connects the container to the PostgreSQL service that
+    # runs on the host (127.0.0.1:5432) without publishing a database port.
+    network_mode: host
     environment:
       NODE_ENV: production
+      # `next start` listens on this port; with the host network it is also
+      # the port the application is reachable at from outside the host.
+      PORT: ${APP_PORT:-8080}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env before starting the stack}
       # Public base URL; participant join links are built from it.
       APP_ORIGIN: ${APP_ORIGIN:-}
@@ -78,11 +64,8 @@ services:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"
+        - "fetch('http://127.0.0.1:' + (process.env.PORT || '3000') + '/api/health').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 30s
-
-volumes:
-  pgdata:
