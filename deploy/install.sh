@@ -45,7 +45,15 @@ DEFAULT_TAG="0.2.0-alpha.8"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.3.1"
+INSTALLER_VERSION="1.3.2"
+# Docker Hub refuses anonymous pulls from some networks (HTTP 403). The
+# PostgreSQL image is therefore pulled from a list of public registries and the
+# reference that worked is stored in .env as POSTGRES_IMAGE.
+POSTGRES_IMAGE_DEFAULT="postgres:16-alpine"
+POSTGRES_IMAGE_MIRRORS=(
+  "mirror.gcr.io/library/postgres:16-alpine"
+  "public.ecr.aws/docker/library/postgres:16-alpine"
+)
 
 if [[ -t 1 ]]; then
   C_BLUE=$'\033[1;34m'; C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'
@@ -525,6 +533,7 @@ write_fresh_env() {
     printf '# Container image\n'
     printf 'IMAGE_TAG=%s\n' "${tag}"
     printf 'GHCR_OWNER=%s\n' "${DEFAULT_GHCR_OWNER}"
+    printf 'POSTGRES_IMAGE=%s\n' "${POSTGRES_IMAGE_DEFAULT}"
   } > "${ENV_FILE}"
   chmod 600 "${ENV_FILE}"
   umask 022
@@ -674,6 +683,60 @@ app_container_id() {
             --format '{{.ID}}' | head -n 1
 }
 
+# The ID of the compose container of a service, including stopped ones.
+service_container_id() {
+  docker ps -a --filter "label=com.docker.compose.project=pluglms" \
+                 --filter "label=com.docker.compose.service=${1}" \
+                 --format '{{.ID}}' | head -n 1
+}
+
+# The docker state of a service container: created, running, exited, dead...
+service_container_state() {
+  local cid
+  cid="$(service_container_id "${1}")"
+  [[ -n "${cid}" ]] || { printf 'absent'; return 0; }
+  docker inspect --format '{{.State.Status}}' "${cid}" 2>/dev/null || printf 'unknown'
+}
+
+# Pulls the PostgreSQL image, falling back to the public mirrors when Docker
+# Hub refuses the pull (HTTP 403). The reference that worked is written to
+# .env, so docker compose uses exactly the image that was downloaded.
+ensure_postgres_image() {
+  step "Preparing the PostgreSQL image"
+  local configured="" candidates=() image
+  configured="$(env_get POSTGRES_IMAGE)"
+  # A reference that the operator configured by hand (an internal registry, a
+  # pinned version) is tried first and is never overwritten unless it cannot
+  # be obtained.
+  if [[ -n "${configured}" ]]; then
+    candidates+=("${configured}")
+  fi
+  for image in "${POSTGRES_IMAGE_DEFAULT}" "${POSTGRES_IMAGE_MIRRORS[@]}"; do
+    if [[ "${image}" != "${configured}" ]]; then
+      candidates+=("${image}")
+    fi
+  done
+  for image in "${candidates[@]}"; do
+    if docker image inspect "${image}" >/dev/null 2>&1; then
+      ok "PostgreSQL image is present locally: ${image}"
+      [[ "${image}" == "${configured}" ]] || env_set POSTGRES_IMAGE "${image}"
+      return 0
+    fi
+  done
+  for image in "${candidates[@]}"; do
+    info "pulling ${image}"
+    if docker pull "${image}"; then
+      ok "pulled ${image}"
+      [[ "${image}" == "${configured}" ]] || env_set POSTGRES_IMAGE "${image}"
+      return 0
+    fi
+    warn "could not pull ${image}"
+  done
+  err "the PostgreSQL image could not be pulled from Docker Hub or any mirror"
+  note "set POSTGRES_IMAGE in ${ENV_FILE} to a reachable image reference and run the installer again"
+  return 1
+}
+
 fetch_image() {
   step "Pulling the release image"
   local owner repo tag tag_lc
@@ -704,7 +767,26 @@ fetch_image() {
 
 start_stack() {
   step "Starting the stack"
-  COMPOSE_PROJECT_NAME=pluglms compose up -d
+  local output rc=0
+  output="$(COMPOSE_PROJECT_NAME=pluglms compose up -d 2>&1)" || rc=$?
+  if [[ -n "${output}" ]]; then
+    printf '%s\n' "${output}"
+  fi
+  if [[ "${rc}" -ne 0 ]]; then
+    err "docker compose could not start the stack (exit code ${rc})"
+    return 1
+  fi
+  # compose may report success even when an image could not be pulled, so the
+  # containers are checked directly before the script waits for the health.
+  local service state
+  for service in db app; do
+    state="$(service_container_state "${service}")"
+    if [[ "${state}" != "running" && "${state}" != "created" && "${state}" != "restarting" ]]; then
+      err "the ${service} container is not running (state: ${state})"
+      COMPOSE_PROJECT_NAME=pluglms compose logs --tail 40 "${service}" || true
+      return 1
+    fi
+  done
   ok "containers are starting"
 }
 
@@ -728,6 +810,18 @@ wait_for_health() {
         return 0
       fi
     fi
+    # A container that exited will never become healthy: fail now instead of
+    # waiting for the whole health timeout.
+    local service
+    for service in db app; do
+      status="$(service_container_state "${service}")"
+      if [[ "${status}" == "exited" || "${status}" == "dead" ]]; then
+        err "the ${service} container stopped before the app became healthy (${status})"
+        note "recent container logs:"
+        COMPOSE_PROJECT_NAME=pluglms compose logs --tail 40 "${service}" || true
+        return 1
+      fi
+    done
     if curl -fsSL "${url}" >/dev/null 2>&1; then
       ok "the app is healthy: ${url}"
       return 0
@@ -786,6 +880,7 @@ do_install() {
   bootstrap_host
   preflight
   ensure_env
+  ensure_postgres_image || die "the PostgreSQL image could not be prepared"
   fetch_image || die "the configured image tag could not be pulled; adjust IMAGE_TAG or --image-tag and try again"
   start_stack || die "the containers could not be started"
   wait_for_health || die "the application did not become healthy"
@@ -814,6 +909,7 @@ do_update() {
   if [[ "${IMAGE_TAG}" == "${current}" ]]; then
     note "the configured tag is already ${IMAGE_TAG}; recreating it anyway"
   fi
+  ensure_postgres_image || die "the PostgreSQL image could not be prepared"
   fetch_image || die "could not pull the release image; adjust IMAGE_TAG or --image-tag and try again"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the update"
@@ -878,6 +974,7 @@ do_rollback() {
   env_set IMAGE_TAG "${target}"
   IMAGE_TAG="${target}"
   detect_compose || die "Docker Compose is required"
+  ensure_postgres_image || die "the PostgreSQL image could not be prepared"
   fetch_image || die "could not pull the target image"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the rollback"

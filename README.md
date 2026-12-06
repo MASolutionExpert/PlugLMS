@@ -108,6 +108,10 @@ before the pull and the corrected values are written back to `.env`; an `.env` w
 older installer is repaired automatically instead of failing the pull.
 The container itself runs `prisma migrate deploy → seed → next start` as a fail-fast startup
 command, so the schema and the super-admin account are created on first boot.
+The PostgreSQL image is pulled from Docker Hub and, when that registry refuses the pull
+(HTTP 403 on some networks), from the public mirrors `mirror.gcr.io` and `public.ecr.aws`.
+The reference that worked is written to `.env` as `POSTGRES_IMAGE`, so the stack always
+uses the image that was actually downloaded.
 
 - App: `http://SERVER_IP:8080`
 - Health endpoint: `http://SERVER_IP:8080/api/health`
