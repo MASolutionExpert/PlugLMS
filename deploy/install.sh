@@ -10,9 +10,11 @@
 #
 #  Usage:
 #    sudo bash deploy/install.sh              interactive menu (install/update/...)
-#    sudo bash deploy/install.sh --status     what is running right now
+#    sudo bash deploy/install.sh --status      what is running right now
 #    sudo bash deploy/install.sh --menu        open the management menu
-#    sudo bash deploy/install.sh --image-tag T pin a release tag
+#    sudo bash deploy/install.sh --upgrade     pull the image tag and recreate
+#    sudo bash deploy/install.sh --upgrade --image-tag 0.3.0-rc.1
+#                                               upgrade to a specific tag
 #    sudo bash deploy/install.sh --yes        non-interactive (no prompts)
 #    sudo bash deploy/install.sh --help        this message
 #
@@ -58,15 +60,16 @@ rand_password() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -
 # ---------------------------------------------------------------------------
 # argument handling
 # ---------------------------------------------------------------------------
-MODE="install"           # install | status | menu
+MODE="install"           # install | upgrade | status | menu
 TAG_OVERRIDE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --status)     MODE="status"; shift ;;
     --menu)       MODE="menu"; shift ;;
+    --upgrade)    MODE="upgrade"; shift ;;
     --yes|-y)     ASSUME_YES=1; shift ;;
     --image-tag)  [[ $# -ge 2 ]] || die "--image-tag needs a value"; TAG_OVERRIDE="$2"; shift 2 ;;
-    --help|-h)    sed -n '5,22p' "$0" | sed 's/^# \{0,3\}//' | sed '/^$/d'; exit 0 ;;
+    --help|-h)    sed -n '5,24p' "$0" | sed 's/^# \{0,3\}//' | sed '/^$/d'; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
 done
@@ -544,7 +547,14 @@ do_install() {
 
 do_update() {
   step "Updating PlugLMS"
+  detect_host
+  preflight
+  install_docker
+  ensure_compose
   detect_compose || die "Docker Compose is required"
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    die "no ${ENV_FILE} found; run the installer first (or --yes to install)"
+  fi
   local current="$(env_get IMAGE_TAG)"
   if interactive; then
     prompt TAG_OVERRIDE "Image tag to deploy" "${current:-${DEFAULT_TAG}}"
@@ -552,13 +562,14 @@ do_update() {
   [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
   IMAGE_TAG="$(env_get IMAGE_TAG)"
   GHCR_OWNER="$(env_get GHCR_OWNER)"
+  APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
   if confirm "Back up the database before updating?" "yes"; then
     do_backup || warn "backup failed; continuing with the update"
   fi
   fetch_image || die "could not pull ghcr.io/${GHCR_OWNER}/pluglms:${IMAGE_TAG}"
-  COMPOSE_PROJECT_NAME=pluglms compose up -d || die "the containers could not be recreated"
+  COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the update"
-  ok "update finished"
+  ok "update finished (image ${IMAGE_TAG})"
 }
 
 do_status() {
@@ -662,6 +673,13 @@ main() {
   case "${MODE}" in
     status) show_status ;;
     menu)   menu_loop ;;
+    upgrade)
+      if [[ "${EUID}" -ne 0 ]]; then
+        err "this script must run as root: sudo bash $0 --upgrade"
+        exit 1
+      fi
+      do_update
+      ;;
     install)
       if [[ "${EUID}" -ne 0 ]]; then
         err "this script must run as root: sudo bash $0"
