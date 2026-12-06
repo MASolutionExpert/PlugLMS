@@ -133,7 +133,7 @@ button is really throttled. The 5-codes/10-minutes per-phone rate limit is uncha
   acknowledged but not converted to leave-time/duration reporting.
 - The report export deliberately keeps both formats; the CSV path is byte-for-byte the one shipped in
   alpha.5, and no automatic scheduled export exists.
-- `refresh_tokens`, `otp_codes` and expired `exam_attempts` are pruned only by application logic; an
-  opportunistic housekeeping job is still outstanding (candidates for the next phase).
+- `refresh_tokens`, `otp_codes` and expired `exam_attempts` were pruned only by application logic;
+  an opportunistic housekeeping job is delivered in `v0.2.0-alpha.7`.
 - The UTF-8-BOM CSV remains the compatibility default; the Excel-native path is opt-in via
   `format=xlsx`.

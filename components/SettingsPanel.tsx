@@ -2,7 +2,13 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Select, Space, Tag, Typography, message } from 'antd';
-import { ApiOutlined, CloudServerOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
+import {
+  ApiOutlined,
+  CloudServerOutlined,
+  DeleteOutlined,
+  ReloadOutlined,
+  SaveOutlined,
+} from '@ant-design/icons';
 import { api } from '@/lib/api-client';
 
 const { Text, Title } = Typography;
@@ -25,6 +31,12 @@ interface PlugnmeetForm {
   apiSecret?: string;
 }
 
+interface MaintenanceRun {
+  mode: string;
+  wasAt: string;
+  pruned: { otpCodes: number; refreshTokens: number; examAttempts: number; total: number };
+}
+
 export default function SettingsPanel() {
   const [settings, setSettings] = useState<MaskedSettings | null>(null);
   const [loading, setLoading] = useState(false);
@@ -32,6 +44,8 @@ export default function SettingsPanel() {
   const [savingPlugnmeet, setSavingPlugnmeet] = useState(false);
   const [testingSms, setTestingSms] = useState(false);
   const [testingPlugnmeet, setTestingPlugnmeet] = useState(false);
+  const [pruning, setPruning] = useState(false);
+  const [maintenanceRun, setMaintenanceRun] = useState<MaintenanceRun | null>(null);
   const [smsForm] = Form.useForm<SmsForm>();
   const [plugnmeetForm] = Form.useForm<PlugnmeetForm>();
 
@@ -131,6 +145,20 @@ export default function SettingsPanel() {
       message.error(message_);
     } finally {
       setTestingPlugnmeet(false);
+    }
+  };
+
+  const runPrune = async () => {
+    setPruning(true);
+    try {
+      const { data } = await api.post<{ item: MaintenanceRun }>('/api/maintenance/prune');
+      setMaintenanceRun(data.item);
+      message.success('نگهداشت داده‌ها اجرا شد');
+    } catch (error) {
+      const message_ = (error as { response?: { data?: { error?: string } } })?.response?.data?.error || 'نگهداشت داده‌ها ناموفق بود';
+      message.error(message_);
+    } finally {
+      setPruning(false);
     }
   };
 
@@ -237,6 +265,30 @@ export default function SettingsPanel() {
             </Text>
           </div>
         </Form>
+      </Card>
+
+      <Card
+        title={
+          <Space>
+            <DeleteOutlined /> نگهداشت داده‌ها (پاک‌سازی خودکار)
+          </Space>
+        }
+      >
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <Text type="secondary">
+            کدهای پیامکی منقضی/مصرف‌شده، توکن‌های تازه‌سازی منقضی/لغو‌شده و تلاش‌های آزمون تمام‌شدهٔ قدیمی‌تر از ۹۰ روز پاک می‌شوند. این پاک‌سازی به‌صورت خودکار و دوره‌ای اجرا می‌شود؛ دکمهٔ زیر همان عملیات را اکنون اجرا می‌کند.
+          </Text>
+          <Space>
+            <Button icon={<DeleteOutlined />} loading={pruning} onClick={runPrune}>
+              اجرای نگهداشت اکنون
+            </Button>
+            {maintenanceRun ? (
+              <Text type="secondary">
+                آخرین اجرا: {maintenanceRun.pruned.total} رکورد (کد پیامک {maintenanceRun.pruned.otpCodes}، توکن {maintenanceRun.pruned.refreshTokens}، تلاش آزمون {maintenanceRun.pruned.examAttempts})
+              </Text>
+            ) : null}
+          </Space>
+        </Space>
       </Card>
     </Space>
   );
