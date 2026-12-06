@@ -71,10 +71,22 @@ cd PlugLMS
 sudo bash deploy/install.sh
 ```
 
-Optional flags:
+With no flags on a terminal the script opens an interactive menu:
+
+```
+  1) Install / repair        4) Logs
+  2) Update to a newer image 5) Backup the database
+  3) Status                 6) Roll back to a previous image
+  q) Quit
+```
+
+The same actions are available non-interactively, which is what an unattended
+run or a provisioning script should use:
 
 ```bash
-sudo bash deploy/install.sh --status            # what is running right now
+sudo bash deploy/install.sh --yes                      # install/upgrade, no prompts
+sudo bash deploy/install.sh --status                   # what is running right now
+sudo bash deploy/install.sh --menu                      # open the menu explicitly
 sudo bash deploy/install.sh --image-tag 0.2.0-alpha.9   # pin a release tag
 ```
 

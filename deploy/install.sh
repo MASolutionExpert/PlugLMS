@@ -9,12 +9,15 @@
 #      `prisma migrate deploy`, the idempotent seed and `next start`
 #
 #  Usage:
-#    sudo bash deploy/install.sh              install (first run)
-#    sudo bash deploy/install.sh              upgrade (later runs)
+#    sudo bash deploy/install.sh              interactive menu (install/update/...)
 #    sudo bash deploy/install.sh --status     what is running right now
-#    sudo bash deploy/install.sh --image-tag  pin a release tag
-#    sudo bash deploy/install.sh --help       this message
+#    sudo bash deploy/install.sh --menu        open the management menu
+#    sudo bash deploy/install.sh --image-tag T pin a release tag
+#    sudo bash deploy/install.sh --yes        non-interactive (no prompts)
+#    sudo bash deploy/install.sh --help        this message
 #
+#  With no flags on a terminal the script opens a menu (install, update,
+#  status, logs, backup, rollback). The flags above drive it non-interactively.
 #  The script is non-destructive: an existing .env is reused and only missing
 #  keys are added, so an upgrade never rotates live secrets.
 # =============================================================================
@@ -55,13 +58,15 @@ rand_password() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -
 # ---------------------------------------------------------------------------
 # argument handling
 # ---------------------------------------------------------------------------
-MODE="install"           # install | status
+MODE="install"           # install | status | menu
 TAG_OVERRIDE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --status)     MODE="status"; shift ;;
+    --menu)       MODE="menu"; shift ;;
+    --yes|-y)     ASSUME_YES=1; shift ;;
     --image-tag)  [[ $# -ge 2 ]] || die "--image-tag needs a value"; TAG_OVERRIDE="$2"; shift 2 ;;
-    --help|-h)    sed -n '5,20p' "$0" | sed 's/^# \{0,3\}//' | sed '/^$/d'; exit 0 ;;
+    --help|-h)    sed -n '5,22p' "$0" | sed 's/^# \{0,3\}//' | sed '/^$/d'; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
 done
@@ -70,6 +75,68 @@ if [[ -n "${TAG_OVERRIDE}" ]]; then
   printf '%s\n' "${TAG_OVERRIDE}" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$' \
     || die "invalid image tag '${TAG_OVERRIDE}'"
 fi
+
+# ---------------------------------------------------------------------------
+# interactive helpers
+# ---------------------------------------------------------------------------
+# True when the script may prompt the operator (a TTY is attached and the
+# caller did not pass --yes). Every prompt degrades to its default when the
+# script runs non-interactively, so the flag-driven path is unchanged.
+interactive() {
+  [[ "${ASSUME_YES:-0}" != "1" && -t 0 && -t 1 ]]
+}
+
+# prompt VAR "Question" "default" -- read a line, keep the default on empty input
+prompt() {
+  local __var="$1" __q="$2" __def="${3:-}" __reply=""
+  if interactive; then
+    if [[ -n "${__def}" ]]; then
+      printf '%s [%s]: ' "${__q}" "${__def}" >/dev/tty
+    else
+      printf '%s: ' "${__q}" >/dev/tty
+    fi
+    if read -r __reply </dev/tty; then
+      printf -v "${__var}" '%s' "${__reply}"
+      return 0
+    fi
+  fi
+  printf -v "${__var}" '%s' "${__def}"
+}
+
+# confirm "Question" [default yes|no] -- returns 0 for yes, 1 for no
+confirm() {
+  local __q="$1" __def="${2:-yes}" __reply="" __lower="${__def,,}"
+  if ! interactive; then
+    [[ "${__lower}" == "yes" ]]
+    return
+  fi
+  if [[ "${__lower}" == "yes" ]]; then
+    printf '%s [Y/n]: ' "${__q}" >/dev/tty
+  else
+    printf '%s [y/N]: ' "${__q}" >/dev/tty
+  fi
+  read -r __reply </dev/tty || __reply=""
+  __reply="${__reply,}"
+  case "${__reply}" in
+    y|yes) return 0 ;;
+    n|no)  return 1 ;;
+    "")    [[ "${__lower}" == "yes" ]] ;;
+    *)     return 1 ;;
+  esac
+}
+
+# prompt_password VAR "Question" -- read a secret without echoing it
+prompt_password() {
+  local __var="$1" __q="$2" __reply=""
+  if interactive; then
+    printf '%s: ' "${__q}" >/dev/tty
+    read -r -s __reply </dev/tty || __reply=""
+    printf '\n' >/dev/tty
+    printf -v "${__var}" '%s' "${__reply}"
+    return 0
+  fi
+  printf -v "${__var}" '%s' ""
+}
 
 # ---------------------------------------------------------------------------
 # host detection
@@ -280,11 +347,13 @@ write_fresh_env() {
 
 ensure_env() {
   step "Preparing the environment"
+  local first_run=0
   if [[ -f "${ENV_FILE}" ]]; then
     ok "keeping the existing ${ENV_FILE}"
     chmod 600 "${ENV_FILE}" 2>/dev/null || true
   else
     write_fresh_env
+    first_run=1
   fi
   [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
   if [[ -z "$(env_get IMAGE_TAG)" ]]; then
@@ -292,6 +361,28 @@ ensure_env() {
   fi
   if [[ -z "$(env_get GHCR_OWNER)" ]]; then
     env_set GHCR_OWNER "MASolutionExpert"
+  fi
+  # Interactive prompts: only on the first run, only on a TTY, and only for
+  # values the operator has not already supplied through flags or .env.
+  if [[ "${first_run}" == "1" ]] && interactive; then
+    local ans port origin admin_user admin_pass confirm_run
+    prompt ans "Application port" "$(env_get APP_PORT)"
+    env_set APP_PORT "${ans}"
+    prompt ans "Public base URL (APP_ORIGIN, blank to derive from the request)" "$(env_get APP_ORIGIN)"
+    env_set APP_ORIGIN "${ans}"
+    prompt ans "Super-admin username" "$(env_get SUPER_ADMIN_USERNAME)"
+    env_set SUPER_ADMIN_USERNAME "${ans}"
+    prompt_password admin_pass "Super-admin password (blank to keep the generated one)"
+    if [[ -n "${admin_pass}" ]]; then
+      env_set SUPER_ADMIN_PASSWORD "${admin_pass}"
+    fi
+    note "SMS and webinar (PlugNmeet) can be configured later from the super-admin panel."
+    if confirm "Start the installation now?" "yes"; then
+      confirm_run=1
+    else
+      confirm_run=0
+    fi
+    [[ "${confirm_run}" == "1" ]] || die "installation cancelled by the operator"
   fi
   missing=0
   for key in DATABASE_URL JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY SUPER_ADMIN_PASSWORD; do
@@ -434,17 +525,11 @@ print_summary() {
 }
 
 # ---------------------------------------------------------------------------
-# main
+# menu actions
 # ---------------------------------------------------------------------------
-main() {
-  if [[ "${MODE}" == "status" ]]; then
-    show_status
-    return 0
-  fi
-  if [[ "${EUID}" -ne 0 ]]; then
-    err "this script must run as root: sudo bash $0"
-    exit 1
-  fi
+BACKUP_DIR="backups"
+
+do_install() {
   detect_host
   preflight
   install_docker
@@ -455,6 +540,140 @@ main() {
   start_stack || die "the containers could not be started"
   wait_for_health || die "the application did not become healthy"
   print_summary
+}
+
+do_update() {
+  step "Updating PlugLMS"
+  detect_compose || die "Docker Compose is required"
+  local current="$(env_get IMAGE_TAG)"
+  if interactive; then
+    prompt TAG_OVERRIDE "Image tag to deploy" "${current:-${DEFAULT_TAG}}"
+  fi
+  [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
+  IMAGE_TAG="$(env_get IMAGE_TAG)"
+  GHCR_OWNER="$(env_get GHCR_OWNER)"
+  if confirm "Back up the database before updating?" "yes"; then
+    do_backup || warn "backup failed; continuing with the update"
+  fi
+  fetch_image || die "could not pull ghcr.io/${GHCR_OWNER}/pluglms:${IMAGE_TAG}"
+  COMPOSE_PROJECT_NAME=pluglms compose up -d || die "the containers could not be recreated"
+  wait_for_health || die "the application did not become healthy after the update"
+  ok "update finished"
+}
+
+do_status() {
+  show_status
+}
+
+do_logs() {
+  step "Container logs (last 100 lines, app + db)"
+  detect_compose || die "Docker Compose is required"
+  COMPOSE_PROJECT_NAME=pluglms compose logs --tail 100 || true
+}
+
+do_backup() {
+  step "Backing up the database"
+  detect_compose || return 1
+  mkdir -p "${BACKUP_DIR}"
+  local stamp out cid
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  out="${BACKUP_DIR}/pluglms-${stamp}.sql"
+  cid="$(docker ps --filter "label=com.docker.compose.project=pluglms" \
+                    --filter "label=com.docker.compose.service=db" \
+                    --format '{{.ID}}' | head -n 1)"
+  if [[ -z "${cid}" ]]; then
+    err "the database container is not running; nothing to back up"
+    return 1
+  fi
+  local db_user db_name
+  db_user="$(env_get POSTGRES_USER)"; db_user="${db_user:-pluglms}"
+  db_name="$(env_get POSTGRES_DB)"; db_name="${db_name:-pluglms}"
+  if docker exec "${cid}" pg_dump -U "${db_user}" -d "${db_name}" > "${out}"; then
+    ok "database written to ${out}"
+    return 0
+  fi
+  err "pg_dump failed"
+  return 1
+}
+
+do_rollback() {
+  step "Rolling back to a previous image tag"
+  local current target
+  current="$(env_get IMAGE_TAG)"
+  if ! interactive; then
+    err "rollback needs an interactive terminal to choose the target tag"
+    return 1
+  fi
+  note "current tag: ${current:-unknown}"
+  prompt target "Image tag to roll back to" "${DEFAULT_TAG}"
+  [[ -n "${target}" ]] || die "no target tag given"
+  if ! confirm "Roll back from ${current} to ${target}?" "no"; then
+    note "rollback cancelled"
+    return 0
+  fi
+  env_set IMAGE_TAG "${target}"
+  IMAGE_TAG="${target}"
+  detect_compose || die "Docker Compose is required"
+  fetch_image || die "could not pull the target image"
+  COMPOSE_PROJECT_NAME=pluglms compose up -d || die "the containers could not be recreated"
+  wait_for_health || die "the application did not become healthy after the rollback"
+  ok "rolled back to ${target}"
+}
+
+# ---------------------------------------------------------------------------
+# interactive menu
+# ---------------------------------------------------------------------------
+menu_loop() {
+  if ! interactive; then
+    die "the menu needs an interactive terminal; use the flags instead (--help)"
+  fi
+  local choice
+  while :; do
+    printf '\n'
+    printf '=================================================\n'
+    printf ' PlugLMS management menu\n'
+    printf '=================================================\n'
+    printf '  1) Install / repair\n'
+    printf '  2) Update to a newer image\n'
+    printf '  3) Status\n'
+    printf '  4) Logs\n'
+    printf '  5) Backup the database\n'
+    printf '  6) Roll back to a previous image\n'
+    printf '  q) Quit\n'
+    printf '=================================================\n'
+    prompt choice "Choose an option" "q"
+    case "${choice}" in
+      1) do_install ;;
+      2) do_update ;;
+      3) do_status ;;
+      4) do_logs ;;
+      5) do_backup ;;
+      6) do_rollback ;;
+      q|Q) printf 'bye\n'; return 0 ;;
+      *) err "unknown option: ${choice}" ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+main() {
+  case "${MODE}" in
+    status) show_status ;;
+    menu)   menu_loop ;;
+    install)
+      if [[ "${EUID}" -ne 0 ]]; then
+        err "this script must run as root: sudo bash $0"
+        exit 1
+      fi
+      if interactive; then
+        menu_loop
+      else
+        do_install
+      fi
+      ;;
+  esac
 }
 
 main "$@"
