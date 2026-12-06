@@ -31,7 +31,7 @@ if [ ! -f .env ]; then
   ENC_KEY="$(hex32)"
   # Read the image tag from package.json (falls back below if not found).
   IMAGE_TAG="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)"
-  IMAGE_TAG="${IMAGE_TAG:-0.2.0-alpha.4}"
+  IMAGE_TAG="${IMAGE_TAG:-0.2.0-alpha.5}"
   GHCR_OWNER="MASolutionExpert"
   cat > .env <<EOF
 NODE_ENV=production
