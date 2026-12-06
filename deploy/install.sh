@@ -165,7 +165,6 @@ detect_host() {
     OS_ID="unknown"; OS_VERSION=""
     note "could not read /etc/os-release; assuming a Debian-family host."
   fi
-  : "${OS_ID}" "${OS_LIKE}" "${OS_VERSION}" "${VERSION_CODENAME:-}"
   case " ${OS_ID} ${OS_LIKE} " in
     *" ubuntu "*|*" debian "*) PKG_MANAGER="apt" ;;
     *" rhel "*|*" fedora "*|*" centos "*) PKG_MANAGER="dnf" ;;
@@ -542,8 +541,8 @@ do_install() {
   preflight
   install_docker
   ensure_compose
-  detect_compose || die "Docker Compose is required"
   ensure_env
+  detect_compose || die "Docker Compose is required"
   fetch_image || die "the configured image tag could not be pulled; adjust IMAGE_TAG or --image-tag and try again"
   start_stack || die "the containers could not be started"
   wait_for_health || die "the application did not become healthy"
