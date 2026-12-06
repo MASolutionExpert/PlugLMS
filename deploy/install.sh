@@ -20,8 +20,8 @@
 #
 #  With no flags on a terminal the script opens a menu (install, update,
 #  status, logs, backup, rollback). The flags above drive it non-interactively.
-#  The script is non-destructive: an existing .env is reused and only missing
-#  keys are added, so an upgrade never rotates live secrets.
+#  An explicit update always recreates the stack; re-running with no flags keeps
+#  the existing .env untouched and never rotates live secrets.
 # =============================================================================
 
 set -Eeuo pipefail
@@ -33,8 +33,8 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_IMAGE="ghcr.io/MASolutionExpert/pluglms"
-DEFAULT_TAG="0.2.0-alpha.7"
+DEFAULT_TAG="0.2.0-alpha.8"
+INSTALLER_VERSION="1.2.0"
 
 if [[ -t 1 ]]; then
   C_BLUE=$'\033[1;34m'; C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'
@@ -56,6 +56,7 @@ require_cmd() { for c in "$@"; do have "$c" || die "required command not found: 
 rand_secret() { head -c 40 /dev/urandom | base64 | tr -dc 'A-Za-z0-9._-' | head -c 40; }
 rand_hex32() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 rand_password() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
+
 
 # ---------------------------------------------------------------------------
 # argument handling
@@ -164,6 +165,7 @@ detect_host() {
     OS_ID="unknown"; OS_VERSION=""
     note "could not read /etc/os-release; assuming a Debian-family host."
   fi
+  : "${OS_ID}" "${OS_LIKE}" "${OS_VERSION}" "${VERSION_CODENAME:-}"
   case " ${OS_ID} ${OS_LIKE} " in
     *" ubuntu "*|*" debian "*) PKG_MANAGER="apt" ;;
     *" rhel "*|*" fedora "*|*" centos "*) PKG_MANAGER="dnf" ;;
@@ -237,11 +239,10 @@ install_docker() {
   fi
   pkg_install ca-certificates curl gnupg
   install -m 0755 -d /etc/apt/keyrings
-  curl_ https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  curl_ https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc || die "could not download the Docker GPG key"
   chmod a+r /etc/apt/keyrings/docker.asc
-  local distro_arch deb_codename
   distro_arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
-  deb_codename="${VERSION_CODENAME:-stable}"
+  deb_codename="${VERSION_CODENAME:-${OS_ID:-ubuntu}}"
   printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
     "${distro_arch}" "${OS_ID:-ubuntu}" "${deb_codename}" > /etc/apt/sources.list.d/docker.list
   apt-get update -qq || warn "apt-get update failed; continuing"
@@ -291,6 +292,10 @@ detect_compose() {
 
 compose() {
   # shellcheck disable=SC2086
+  if [[ -z "${COMPOSE_PROJECT_NAME:-}" ]]; then
+    COMPOSE_PROJECT_NAME="pluglms"
+    export COMPOSE_PROJECT_NAME
+  fi
   case "${COMPOSE_CMD}" in
     "docker compose") docker compose "$@" ;;
     docker-compose)   docker-compose "$@" ;;
@@ -306,7 +311,7 @@ write_fresh_env() {
   pg_pass="$(rand_password)"
   enc_key="$(rand_hex32)"
   admin_pass="$(rand_password)"
-  app_port="${APP_PORT_DEFAULT:-8080}"
+  app_port="${APP_PORT:-8080}"
   tag="${TAG_OVERRIDE:-${DEFAULT_TAG}}"
   umask 077
   {
@@ -368,7 +373,7 @@ ensure_env() {
   # Interactive prompts: only on the first run, only on a TTY, and only for
   # values the operator has not already supplied through flags or .env.
   if [[ "${first_run}" == "1" ]] && interactive; then
-    local ans port origin admin_user admin_pass confirm_run
+    local ans admin_pass confirm_run
     prompt ans "Application port" "$(env_get APP_PORT)"
     env_set APP_PORT "${ans}"
     prompt ans "Public base URL (APP_ORIGIN, blank to derive from the request)" "$(env_get APP_ORIGIN)"
@@ -523,7 +528,7 @@ print_summary() {
   printf '   2. Configure SMS and the webinar engine under Settings.\n'
   printf '   3. Point a domain at this host and put it behind HTTPS.\n'
   printf '\n'
-  printf ' Re-run this script at any time to upgrade; your .env is kept.\n'
+  printf ' Upgrade later with: sudo bash deploy/install.sh --upgrade\n'
   printf '=================================================================\n'
 }
 
@@ -537,8 +542,8 @@ do_install() {
   preflight
   install_docker
   ensure_compose
-  ensure_env
   detect_compose || die "Docker Compose is required"
+  ensure_env
   fetch_image || die "the configured image tag could not be pulled; adjust IMAGE_TAG or --image-tag and try again"
   start_stack || die "the containers could not be started"
   wait_for_health || die "the application did not become healthy"
@@ -547,6 +552,7 @@ do_install() {
 
 do_update() {
   step "Updating PlugLMS"
+  info "this recreates the running containers and keeps your .env unchanged"
   detect_host
   preflight
   install_docker
@@ -556,7 +562,7 @@ do_update() {
     die "no ${ENV_FILE} found; run the installer first (or --yes to install)"
   fi
   local current="$(env_get IMAGE_TAG)"
-  if interactive; then
+  if interactive && [[ -z "${TAG_OVERRIDE}" ]]; then
     prompt TAG_OVERRIDE "Image tag to deploy" "${current:-${DEFAULT_TAG}}"
   fi
   [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
@@ -565,6 +571,9 @@ do_update() {
   APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
   if confirm "Back up the database before updating?" "yes"; then
     do_backup || warn "backup failed; continuing with the update"
+  fi
+  if [[ "${IMAGE_TAG}" == "${current}" ]]; then
+    note "the configured tag is already ${IMAGE_TAG}; recreating it anyway"
   fi
   fetch_image || die "could not pull ghcr.io/${GHCR_OWNER}/pluglms:${IMAGE_TAG}"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
@@ -603,12 +612,14 @@ do_backup() {
     ok "database written to ${out}"
     return 0
   fi
-  err "pg_dump failed"
+  rm -f "${out}"
+  err "pg_dump failed; no partial backup was kept"
   return 1
 }
 
 do_rollback() {
   step "Rolling back to a previous image tag"
+  warn "this reverts the running container; no schema downgrade is attempted"
   local current target
   current="$(env_get IMAGE_TAG)"
   if ! interactive; then
@@ -622,11 +633,14 @@ do_rollback() {
     note "rollback cancelled"
     return 0
   fi
+  if confirm "Back up the database before rolling back?" "yes"; then
+    do_backup || warn "backup failed; continuing with the rollback"
+  fi
   env_set IMAGE_TAG "${target}"
   IMAGE_TAG="${target}"
   detect_compose || die "Docker Compose is required"
   fetch_image || die "could not pull the target image"
-  COMPOSE_PROJECT_NAME=pluglms compose up -d || die "the containers could not be recreated"
+  COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the rollback"
   ok "rolled back to ${target}"
 }
@@ -634,25 +648,43 @@ do_rollback() {
 # ---------------------------------------------------------------------------
 # interactive menu
 # ---------------------------------------------------------------------------
+print_banner() {
+  local banner_tag="${IMAGE_TAG:-}"
+  if [[ -z "${banner_tag}" && -f "${ENV_FILE}" ]]; then
+    banner_tag="$(env_get IMAGE_TAG)"
+  fi
+  printf '\n'
+  printf '%s%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
+  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.2.0}"
+  printf '%s%s %s%s\n' "$C_BLUE" '  image tag' "$C_OFF" "${banner_tag:-<not installed>}"
+  printf '%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
+  printf '\n'
+}
+
+print_menu() {
+  printf '  Select an action:\n'
+  printf '  1) Install / repair this host\n'
+  printf '  2) Update to a newer image tag\n'
+  printf '  3) Status\n'
+  printf '  4) Container logs\n'
+  printf '  5) Back up the database\n'
+  printf '  6) Roll back to a previous image tag\n'
+  printf '  q) Quit\n'
+}
+
 menu_loop() {
   if ! interactive; then
     die "the menu needs an interactive terminal; use the flags instead (--help)"
   fi
   local choice
   while :; do
-    printf '\n'
-    printf '=================================================\n'
-    printf ' PlugLMS management menu\n'
-    printf '=================================================\n'
-    printf '  1) Install / repair\n'
-    printf '  2) Update to a newer image\n'
-    printf '  3) Status\n'
-    printf '  4) Logs\n'
-    printf '  5) Backup the database\n'
-    printf '  6) Roll back to a previous image\n'
-    printf '  q) Quit\n'
-    printf '=================================================\n'
-    prompt choice "Choose an option" "q"
+    print_banner
+    print_menu
+    printf '  Menu> '
+    if ! read -r choice; then
+      printf 'bye\n'
+      return 0
+    fi
     case "${choice}" in
       1) do_install ;;
       2) do_update ;;
@@ -660,8 +692,8 @@ menu_loop() {
       4) do_logs ;;
       5) do_backup ;;
       6) do_rollback ;;
-      q|Q) printf 'bye\n'; return 0 ;;
-      *) err "unknown option: ${choice}" ;;
+      q|Q|"") printf 'bye\n'; return 0 ;;
+      *) printf '%s is not a valid option.\n' "${choice}" ;;
     esac
   done
 }
