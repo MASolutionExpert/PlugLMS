@@ -50,11 +50,12 @@ const PERMISSIONS = [
   { name: 'attendance.view', category: 'attendance', description: 'مشاهده حضور و غیاب' },
   { name: 'reports.export', category: 'reports', description: 'خروجی گرفتن گزارش‌ها' },
   { name: 'participants.manage', category: 'courses', description: 'مدیریت شرکت‌کنندگان دوره‌ها' },
+  { name: 'audit.view', category: 'audit', description: 'مشاهده گزارش رفت‌وآمد سیستم' },
 ];
 
 const ADMIN_PERMISSIONS = [
   'users.manage', 'courses.manage', 'courses.view', 'exams.manage', 'exams.view', 'attendance.view', 'reports.export',
-  'participants.manage',
+  'participants.manage', 'audit.view',
 ];
 
 async function seedRbac() {

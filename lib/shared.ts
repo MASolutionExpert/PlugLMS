@@ -50,6 +50,7 @@ export const PERMISSIONS = [
   'attendance.view',
   'reports.export',
   'participants.manage',
+  'audit.view',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];

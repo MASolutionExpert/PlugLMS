@@ -10,7 +10,7 @@ import { randomInt } from 'crypto';
 
 const OTP_TTL_SEC = 120;
 const OTP_MAX_ATTEMPTS = 5;
-const OTP_RESEND_WINDOW_SEC = 60;
+const OTP_RESEND_TOTAL_SEC = 10;
 const OTP_RATE_WINDOW_SEC = 600;
 const OTP_RATE_MAX = 5;
 
@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
   }
 
   const last = await prisma.otpCode.findFirst({ where: { phone }, orderBy: { createdAt: 'desc' } });
-  if (last && Date.now() - last.createdAt.getTime() < OTP_RESEND_WINDOW_SEC * 1000) {
+  if (last && Date.now() - last.createdAt.getTime() < OTP_RESEND_TOTAL_SEC * 1000) {
     return NextResponse.json({ error: 'برای ارسال مجدد کمی صبر کنید' }, { status: 409 });
   }
 

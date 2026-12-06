@@ -3,12 +3,13 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button, Layout, Space, Tabs, Tag, Typography, message } from 'antd';
-import { BookOutlined, LogoutOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons';
+import { BookOutlined, HistoryOutlined, LogoutOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons';
 import { api } from '@/lib/api-client';
 import { can, clearSession, getSession, type SessionUser } from '@/lib/session';
 import UsersPanel from './UsersPanel';
 import CoursesPanel from './CoursesPanel';
 import SettingsPanel from './SettingsPanel';
+import AuditPanel from './AuditPanel';
 
 const { Header, Content } = Layout;
 const { Title, Text } = Typography;
@@ -78,6 +79,17 @@ export default function DashboardShell() {
         </span>
       ),
       children: <SettingsPanel />,
+    });
+  }
+  if (can('audit.view')) {
+    items.push({
+      key: 'audit',
+      label: (
+        <span>
+          <HistoryOutlined /> رفت‌وآمد سیستم
+        </span>
+      ),
+      children: <AuditPanel />,
     });
   }
   items.push({

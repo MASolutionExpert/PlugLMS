@@ -76,9 +76,9 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
     void load();
   }, [load]);
 
-  const exportCsv = () => {
+  const exportReport = (format: 'csv' | 'xlsx') => {
     // Browser handles the download natively with the token it already holds.
-    window.location.href = `/api/courses/${courseId}/report/export`;
+    window.location.href = `/api/courses/${courseId}/report/export?format=${format}`;
   };
 
   const columns = [
@@ -127,9 +127,14 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
             به‌روزرسانی
           </Button>
           {can('reports.export') ? (
-            <Button type="primary" icon={<DownloadOutlined />} onClick={exportCsv}>
-              خروجی CSV
-            </Button>
+            <Space>
+              <Button icon={<DownloadOutlined />} onClick={() => exportReport('csv')}>
+                خروجی CSV
+              </Button>
+              <Button type="primary" icon={<DownloadOutlined />} onClick={() => exportReport('xlsx')}>
+                خروجی اکسل
+              </Button>
+            </Space>
           ) : null}
         </Space>
       }
