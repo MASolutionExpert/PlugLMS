@@ -103,6 +103,9 @@ sudo bash deploy/install.sh --menu                      # open the menu explicit
 The installer: installs the host packages + Docker + Compose if needed → creates `.env` with
 random secrets (or keeps the existing one) → pulls the image (`ghcr.io/<owner>/pluglms:<tag>`)
 → starts PostgreSQL and the Next.js app → waits for health → prints the URL and login details.
+Docker only accepts lowercase repository paths, so the image owner and tag are normalized
+before the pull and the corrected values are written back to `.env`; an `.env` written by an
+older installer is repaired automatically instead of failing the pull.
 The container itself runs `prisma migrate deploy → seed → next start` as a fail-fast startup
 command, so the schema and the super-admin account are created on first boot.
 

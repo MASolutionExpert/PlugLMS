@@ -8,6 +8,8 @@
 #    * Docker Engine + the Compose v2 and buildx plugins (official Docker
 #      repository, with get.docker.com as the fallback)
 #    * the container stack: PostgreSQL (named volume) + the Next.js app
+#    * the release image from GHCR (owner and tag normalized to lowercase,
+#      because Docker rejects uppercase repository paths)
 #    * schema, seed and initial super-admin: the container runs
 #      `prisma migrate deploy`, the idempotent seed and `next start`
 #
@@ -40,7 +42,10 @@ HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
 DEFAULT_TAG="0.2.0-alpha.8"
-INSTALLER_VERSION="1.3.0"
+# GHCR accepts repository paths in lowercase only, and the release tags are
+# published in lowercase; the owner is normalized on every run.
+DEFAULT_GHCR_OWNER="masolutionexpert"
+INSTALLER_VERSION="1.3.1"
 
 if [[ -t 1 ]]; then
   C_BLUE=$'\033[1;34m'; C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'
@@ -62,6 +67,7 @@ require_cmd() { for c in "$@"; do have "$c" || die "required command not found: 
 rand_secret() { head -c 40 /dev/urandom | base64 | tr -dc 'A-Za-z0-9._-' | head -c 40; }
 rand_hex32() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 rand_password() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
+lowercase() { printf '%s' "${1,,}"; }
 
 
 usage() {
@@ -419,6 +425,37 @@ env_set() {
   chmod 600 "${ENV_FILE}" 2>/dev/null || true
 }
 
+# Docker rejects a repository path that contains uppercase letters, so an
+# older .env (GHCR_OWNER=MASolutionExpert) can never be pulled. The owner is
+# normalized in place, which repairs the .env instead of only the pull.
+normalize_image_owner() {
+  local owner owner_lc
+  owner="$(env_get GHCR_OWNER)"
+  [[ -n "${owner}" ]] || owner="${DEFAULT_GHCR_OWNER}"
+  owner_lc="$(lowercase "${owner}")"
+  if [[ "${owner}" != "${owner_lc}" ]]; then
+    note "GHCR_OWNER='${owner}' is not a valid Docker repository path; using '${owner_lc}'"
+    env_set GHCR_OWNER "${owner_lc}"
+  fi
+  GHCR_OWNER="${owner_lc}"
+}
+
+# Keep .env in sync with the reference that was actually pulled: docker compose
+# reads GHCR_OWNER and IMAGE_TAG from the same file.
+sync_image_env() {
+  local owner="$1" tag="$2"
+  if [[ "$(env_get GHCR_OWNER)" != "${owner}" ]]; then
+    env_set GHCR_OWNER "${owner}"
+    note "updated GHCR_OWNER in ${ENV_FILE} to '${owner}'"
+  fi
+  if [[ "$(env_get IMAGE_TAG)" != "${tag}" ]]; then
+    env_set IMAGE_TAG "${tag}"
+    note "updated IMAGE_TAG in ${ENV_FILE} to '${tag}'"
+  fi
+  GHCR_OWNER="${owner}"
+  IMAGE_TAG="${tag}"
+}
+
 detect_compose() {
   if docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     COMPOSE_CMD="docker compose"
@@ -487,7 +524,7 @@ write_fresh_env() {
     printf 'MAINTENANCE_ENABLED=true\n\n'
     printf '# Container image\n'
     printf 'IMAGE_TAG=%s\n' "${tag}"
-    printf 'GHCR_OWNER=MASolutionExpert\n'
+    printf 'GHCR_OWNER=%s\n' "${DEFAULT_GHCR_OWNER}"
   } > "${ENV_FILE}"
   chmod 600 "${ENV_FILE}"
   umask 022
@@ -509,8 +546,9 @@ ensure_env() {
     env_set IMAGE_TAG "${DEFAULT_TAG}"
   fi
   if [[ -z "$(env_get GHCR_OWNER)" ]]; then
-    env_set GHCR_OWNER "MASolutionExpert"
+    env_set GHCR_OWNER "${DEFAULT_GHCR_OWNER}"
   fi
+  normalize_image_owner
   # Interactive prompts: only on the first run, only on a TTY, and only for
   # values the operator has not already supplied through flags or .env.
   if [[ "${first_run}" == "1" ]] && interactive; then
@@ -544,7 +582,7 @@ ensure_env() {
   APP_PORT="$(env_get APP_PORT)"
   [[ -n "${APP_PORT}" ]] || { APP_PORT="8080"; env_set APP_PORT "${APP_PORT}"; }
   IMAGE_TAG="$(env_get IMAGE_TAG)"
-  GHCR_OWNER="$(env_get GHCR_OWNER)"
+  normalize_image_owner
 }
 
 # ---------------------------------------------------------------------------
@@ -638,13 +676,28 @@ app_container_id() {
 
 fetch_image() {
   step "Pulling the release image"
-  local repo="ghcr.io/${GHCR_OWNER}/pluglms"
-  info "image: ${repo}:${IMAGE_TAG}"
-  if docker pull "${repo}:${IMAGE_TAG}"; then
-    ok "pulled ${repo}:${IMAGE_TAG}"
+  local owner repo tag tag_lc
+  owner="$(lowercase "${GHCR_OWNER:-${DEFAULT_GHCR_OWNER}}")"
+  repo="ghcr.io/${owner}/pluglms"
+  tag="${IMAGE_TAG:-${DEFAULT_TAG}}"
+  tag_lc="$(lowercase "${tag}")"
+  info "image: ${repo}:${tag}"
+  if docker pull "${repo}:${tag}"; then
+    ok "pulled ${repo}:${tag}"
+    sync_image_env "${owner}" "${tag}"
     return 0
   fi
-  err "could not pull ${repo}:${IMAGE_TAG}"
+  # The release tags are published in lowercase; an older .env may still carry
+  # a mixed-case tag, so retry once with the normalized tag before failing.
+  if [[ "${tag_lc}" != "${tag}" ]]; then
+    warn "tag '${tag}' could not be pulled; retrying with '${tag_lc}'"
+    if docker pull "${repo}:${tag_lc}"; then
+      ok "pulled ${repo}:${tag_lc}"
+      sync_image_env "${owner}" "${tag_lc}"
+      return 0
+    fi
+  fi
+  err "could not pull ${repo}:${tag}"
   note "check that the release tag exists and that the host can reach ghcr.io"
   return 1
 }
@@ -753,7 +806,7 @@ do_update() {
   fi
   [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
   IMAGE_TAG="$(env_get IMAGE_TAG)"
-  GHCR_OWNER="$(env_get GHCR_OWNER)"
+  normalize_image_owner
   APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
   if confirm "Back up the database before updating?" "yes"; then
     do_backup || warn "backup failed; continuing with the update"
@@ -761,7 +814,7 @@ do_update() {
   if [[ "${IMAGE_TAG}" == "${current}" ]]; then
     note "the configured tag is already ${IMAGE_TAG}; recreating it anyway"
   fi
-  fetch_image || die "could not pull ghcr.io/${GHCR_OWNER}/pluglms:${IMAGE_TAG}"
+  fetch_image || die "could not pull the release image; adjust IMAGE_TAG or --image-tag and try again"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the update"
   ok "update finished (image ${IMAGE_TAG})"
@@ -841,7 +894,7 @@ print_banner() {
   fi
   printf '\n'
   printf '%s%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
-  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.3.0}"
+  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.3.1}"
   printf '%s%s %s%s\n' "$C_BLUE" '  image tag' "$C_OFF" "${banner_tag:-<not installed>}"
   printf '%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
   printf '\n'
