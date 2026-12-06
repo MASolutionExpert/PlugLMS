@@ -43,8 +43,6 @@ export async function POST(request: NextRequest) {
     courseId: access.course.id,
     phone,
     fullName,
-    source: 'link',
-    ...requestMeta(request),
   });
   if (!result.ok) return errorResponse(result.message, result.status);
 

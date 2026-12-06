@@ -24,8 +24,6 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     courseId,
     phone: membership.user.phone,
     fullName: membership.user.fullName,
-    source: 'dashboard',
-    ...requestMeta(request),
   });
   if (!result.ok) return errorResponse(result.message, result.status);
 

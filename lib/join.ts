@@ -2,7 +2,6 @@ import { prisma } from './prisma';
 import { makeRoomId } from './courses';
 import { plugnmeet } from './plugnmeet';
 import { applyRuntimeSettings } from './settings';
-import { recordAttendance } from './attendance';
 
 export type JoinResult = { ok: true; joinUrl: string } | { ok: false; status: number; message: string };
 
@@ -10,17 +9,15 @@ export type JoinResult = { ok: true; joinUrl: string } | { ok: false; status: nu
  * Real join flow used by both the participant dashboard and the per-phone access link:
  * ensure the PlugNmeet room is live, then issue a join token for this participant.
  *
- * This is also the attendance capture point (phase 4): issuing a join token is the one real
- * signal that the participant entered the webinar, so it is recorded here.
+ * Attendance is NOT recorded here on purpose. Issuing a token only proves our server asked for
+ * a join URL — the participant may never actually open it. Attendance is captured instead from
+ * PlugNmeet's outbound `participant_joined` webhook (app/api/plugnmeet/webhook/route.ts), which
+ * is the real signal that the person entered the room.
  */
 export async function buildJoinUrl(input: {
   courseId: number;
   phone: string;
   fullName: string;
-  /** Which entry path triggered the join; stored for reporting. */
-  source: 'dashboard' | 'link';
-  ip?: string;
-  userAgent?: string;
 }): Promise<JoinResult> {
   const course = await prisma.course.findUnique({ where: { id: input.courseId } });
   if (!course) return { ok: false, status: 404, message: 'دوره یافت نشد' };
@@ -51,19 +48,6 @@ export async function buildJoinUrl(input: {
     name: input.fullName,
   });
   if (!token.ok) return { ok: false, status: 502, message: token.message };
-
-  // The token was issued, so the participant really entered — record attendance.
-  const user = await prisma.user.findUnique({ where: { phone: input.phone }, select: { id: true } });
-  if (user) {
-    await recordAttendance({
-      courseId: course.id,
-      userId: user.id,
-      phone: input.phone,
-      source: input.source,
-      ip: input.ip,
-      userAgent: input.userAgent,
-    });
-  }
 
   return { ok: true, joinUrl: plugnmeet.joinUrl(token.token) };
 }

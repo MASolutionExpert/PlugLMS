@@ -32,6 +32,7 @@ app/                     Next.js App Router — Persian RTL pages + API route ha
   api/courses/           courses, participants, per-phone join links, room provisioning
   api/me/                participant's own courses and class entry
   api/join/              public entry through a per-phone access link
+  api/plugnmeet/webhook/ inbound PlugNmeet webhook — captures real webinar attendance
   api/health/            liveness probe
   dashboard/             operator / super-admin panel
   courses/[id]/          course page: status, participants, join links
@@ -111,6 +112,38 @@ reconfigured from the database on the next external call.
   checked against the token row, then a real PlugNmeet join token is issued.
 - The participant dashboard (`/my`) lists the caller's courses and joins the class through the same
   server-side flow.
+
+## Attendance capture (phase 4)
+
+Attendance is captured from a **real webinar-join event**, not from issuing a join token. A join
+token only proves our server asked PlugNmeet for a URL — the participant may never actually open it.
+So PlugNmeet fires `participant_joined` when someone truly enters the room, and our webhook
+`POST /api/plugnmeet/webhook` verifies that event's signature and records attendance for the phone
+that is enrolled in the matching course.
+
+**Required server-side configuration.** For any attendance to be captured, the PlugNmeet server must
+be told to send its webhooks to this app. On the PlugNmeet host, edit `config.yaml`:
+
+```yaml
+client:
+  webhook_conf:
+    enable: true
+    url: "https://<pluglms-host>/api/plugnmeet/webhook"
+```
+
+Then restart the PlugNmeet server. Without this, no events arrive and the course report shows
+everyone as absent — that is a configuration gap, not a bug.
+
+How the webhook is trusted: PlugNmeet signs each webhook with a short-lived HS256 JWT carried in the
+`Authorization` header, signed with the same API secret, whose `sha256` claim is the
+`base64(sha256(raw body))`. The app verifies that JWT and recomputes the body hash before doing
+anything, so a forged event is rejected with `401`. Events for other event types, unknown rooms, or
+phones that are not enrolled in the course are acknowledged but ignored — attendance is never
+fabricated for a phone that was not actually in the roster.
+
+The public join link (`/join/<token>`) and the participant dashboard both work whether or not
+`webhook_conf` is enabled; they always issue a real join token. Only the *attendance record* depends
+on the webhook being configured.
 
 ## License
 

@@ -1,5 +1,6 @@
 import axios, { AxiosInstance } from 'axios';
-import { createHmac } from 'crypto';
+import jwt from 'jsonwebtoken';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
 
 export interface PlugnmeetConfig {
   baseUrl: string;
@@ -190,6 +191,50 @@ export class PlugnmeetClient {
   joinUrl(token: string): string {
     return `${this.serverUrl}?access_token=${encodeURIComponent(token)}`;
   }
+
+  /**
+   * Verify an outbound PlugNmeet webhook request (the PlugNmeet server calling us).
+   *
+   * PlugNmeet signs every webhook with a short-lived JWT (plugnmeet-protocol/webhook/notifier.go):
+   *   bodyHash = base64( sha256(rawBody) )
+   *   token    = HS256 JWT, issuer = API key, claim { sha256: bodyHash }, signed with the API secret
+   * and webhook/verify.go validates it the same way. We mirror that here so only our own
+   * PlugNmeet server can post attendance events; no extra shared secret is invented. The same
+   * API key/secret used for the S2S API signs these webhooks.
+   *
+   * The vendor's Node.js blog sample hashes the body as hex, while the shipped Go server uses
+   * base64. We accept either so a server version difference cannot silently drop attendance.
+   *
+   * @param rawBody  the exact request body as received (hash the raw text, never a re-serialization)
+   * @param token    the Authorization (or Hash-Token) header value
+   */
+  verifyWebhookSignature(rawBody: string, token: string): boolean {
+    if (!this.apiKey || !this.apiSecret || !token) return false;
+    const raw = token.trim();
+    let claim: string | undefined;
+    try {
+      const decoded = jwt.verify(raw, this.apiSecret, {
+        algorithms: ['HS256'],
+        issuer: this.apiKey,
+      }) as { sha256?: unknown };
+      if (typeof decoded?.sha256 === 'string') claim = decoded.sha256;
+    } catch {
+      return false;
+    }
+    if (!claim) return false;
+    const bodyB64 = createHash('sha256').update(rawBody, 'utf8').digest('base64');
+    const bodyHex = createHash('sha256').update(rawBody, 'utf8').digest('hex');
+    // Compare constant-time; tolerate a hex-digest variant used by some PlugNmeet builds/docs.
+    return safeEqual(claim, bodyB64) || safeEqual(claim, bodyHex);
+  }
+}
+
+/** Constant-time string compare that tolerates unequal lengths (returns false, never throws). */
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
 }
 
 /** Shared singleton, configured from the stored settings on every external call. */

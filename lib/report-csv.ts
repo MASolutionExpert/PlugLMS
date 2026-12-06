@@ -39,7 +39,13 @@ function rowFields(row: CourseReportRow): Array<string | number | null> {
     row.phone,
     row.attended ? 'حاضر' : 'غایب',
     row.joinedAt ?? '',
-    row.joinSource === 'link' ? 'لینک اختصاصی' : row.joinSource === 'dashboard' ? 'پنل کاربر' : '',
+    row.joinSource === 'webinar'
+      ? 'ورود به وبینار'
+      : row.joinSource === 'link'
+        ? 'لینک اختصاصی'
+        : row.joinSource === 'dashboard'
+          ? 'پنل کاربر'
+          : '',
     row.joinCount,
     row.examTaken ? 'بله' : 'خیر',
     row.awarded,

@@ -1,8 +1,9 @@
 -- PlugLMS — Phase 4: attendance and reports
 -- Additive only: no drops, no renames, no column type changes (charter 7.3).
--- Introduces the course attendance table. A row is written only when the real webinar-join flow
--- (lib/join.ts) actually issues a PlugNmeet join token for an enrolled participant, so there is
--- no synthetic attendance and no fabricated "absent" row.
+-- Introduces the course attendance table. A row is written only when PlugNmeet tells us the
+-- participant actually entered the room (the `participant_joined` webhook handled in
+-- app/api/plugnmeet/webhook/route.ts), so there is no synthetic attendance and no fabricated
+-- "absent" row.
 -- The DDL below mirrors the Prisma schema exactly (unique/index/FK names included), so a no-op
 -- `prisma migrate diff` keeps schema and migrations in parity (charter 7.5).
 

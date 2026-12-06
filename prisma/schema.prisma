@@ -196,15 +196,18 @@ model CourseAccessToken {
 
 // ── Attendance (phase 4) ──────────────────────────────────────
 // One row per real webinar-join event for an enrolled participant, keyed by phone. A row is
-// written only when our own join flow actually issues the participant a PlugNmeet join token
-// (lib/join.ts), so attendance is never fabricated: absent participants simply have no rows.
+// written only when PlugNmeet notifies us that the participant actually entered the room — via
+// the `participant_joined` webhook handled in app/api/plugnmeet/webhook/route.ts — so attendance
+// is never fabricated: a participant who never joined simply has no row. Issuing a join token is
+// deliberately NOT treated as attendance.
 model CourseAttendance {
   id        Int      @id @default(autoincrement())
   courseId  Int      @map("course_id")
   userId    Int      @map("user_id")
   phone     String   // normalized DB shape (no leading zero), denormalized for fast reporting
   joinedAt  DateTime @default(now()) @map("joined_at")
-  // How this join was recorded: "dashboard" (participant's own /my entry) or "link" (per-phone access link).
+  // How this join was recorded. Callers always set this explicitly: "webinar" (the participant
+  // actually entered the room, captured from PlugNmeet's `participant_joined` webhook).
   source    String   @default("dashboard")
   ip        String?
   userAgent String?  @map("user_agent")

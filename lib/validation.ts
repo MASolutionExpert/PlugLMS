@@ -268,6 +268,27 @@ export const joinSchema = z.object({
   phone,
 });
 
+// ── PlugNmeet webhook (phase 4 attendance) ──────────────────────────
+
+/**
+ * Inbound PlugNmeet webhook payload. These keys stay English (charter section 8) because they are
+ * wire-format identifiers from PlugNmeet's `CommonNotifyEvent`, not user-facing UI. Only the fields
+ * the attendance capture reads are named; anything else is stripped and left unused.
+ */
+export const plugnmeetSchema = z.object({
+  event: z.string().trim().min(1).max(100),
+  room: z
+    .object({
+      room_id: z.string().trim().min(1).max(300),
+    })
+    .optional(),
+  participant: z
+    .object({
+      user_id: z.string().trim().min(1).max(300),
+    })
+    .optional(),
+});
+
 export type CreateUserInput = z.infer<typeof createUserSchema>;
 export type UpdateUserInput = z.infer<typeof updateUserSchema>;
 export type CreateCourseInput = z.infer<typeof createCourseSchema>;
