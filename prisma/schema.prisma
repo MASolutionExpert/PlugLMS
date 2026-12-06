@@ -68,6 +68,7 @@ model User {
   refreshTokens      RefreshToken[]
   createdCourses     Course[]            @relation("CourseCreator")
   courseParticipants CourseParticipant[]
+  attendance         CourseAttendance[]
 
   @@map("users")
 }
@@ -157,8 +158,9 @@ model Course {
   createdByUser User?                @relation("CourseCreator", fields: [createdBy], references: [id], onDelete: SetNull)
   participants  CourseParticipant[]
   accessTokens  CourseAccessToken[]
+  attendance    CourseAttendance[]
   // The exam relation is owned by the Exam side (Exam.courseId); nothing to mirror here.
-  exam           Exam?
+  exam          Exam?
 
   @@index([status])
   @@map("courses")
@@ -190,6 +192,30 @@ model CourseAccessToken {
   @@unique([courseId, phone]) // one access link per phone per course
   @@index([phone])
   @@map("course_access_tokens")
+}
+
+// ── Attendance (phase 4) ──────────────────────────────────────
+// One row per real webinar-join event for an enrolled participant, keyed by phone. A row is
+// written only when our own join flow actually issues the participant a PlugNmeet join token
+// (lib/join.ts), so attendance is never fabricated: absent participants simply have no rows.
+model CourseAttendance {
+  id        Int      @id @default(autoincrement())
+  courseId  Int      @map("course_id")
+  userId    Int      @map("user_id")
+  phone     String   // normalized DB shape (no leading zero), denormalized for fast reporting
+  joinedAt  DateTime @default(now()) @map("joined_at")
+  // How this join was recorded: "dashboard" (participant's own /my entry) or "link" (per-phone access link).
+  source    String   @default("dashboard")
+  ip        String?
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([courseId, userId, joinedAt])
+  @@index([userId])
+  @@map("course_attendance")
 }
 
 // ── Exams (phase 3) ──────────────────────────────────────

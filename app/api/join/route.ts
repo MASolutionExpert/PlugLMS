@@ -39,7 +39,13 @@ export async function POST(request: NextRequest) {
   const user = await prisma.user.findUnique({ where: { phone } });
   const fullName = user?.fullName || displayPhone(phone);
 
-  const result = await buildJoinUrl({ courseId: access.course.id, phone, fullName });
+  const result = await buildJoinUrl({
+    courseId: access.course.id,
+    phone,
+    fullName,
+    source: 'link',
+    ...requestMeta(request),
+  });
   if (!result.ok) return errorResponse(result.message, result.status);
 
   await logAudit({

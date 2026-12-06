@@ -21,6 +21,7 @@ import dayjs from 'dayjs';
 import { api } from '@/lib/api-client';
 import { can } from '@/lib/session';
 import ExamPanel from '@/components/ExamPanel';
+import ReportPanel from '@/components/ReportPanel';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -279,6 +280,9 @@ export default function CoursePage() {
           },
           ...(can('exams.manage')
             ? [{ key: 'exam', label: 'آزمون', children: <ExamPanel courseId={courseId ?? ''} /> }]
+            : []),
+          ...(can('attendance.view') || can('reports.export')
+            ? [{ key: 'report', label: 'گزارش', children: <ReportPanel courseId={courseId ?? ''} /> }]
             : []),
         ]}
       />
