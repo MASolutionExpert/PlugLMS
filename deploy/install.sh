@@ -10,12 +10,16 @@
 #    * PostgreSQL as a host package: the server is installed with the
 #      distribution package manager, started as a host service and the
 #      application role/database are created on it
-#    * the container stack: the Next.js app, connected to the local
-#      PostgreSQL over 127.0.0.1
+#    * the container stack: the Next.js app and a one-shot tools container that
+#      applies the migrations and the seed. The app image itself never
+#      migrates the database. Both containers reach the local PostgreSQL
+#      through the Docker bridge gateway
 #    * the release image from GHCR (owner and tag normalized to lowercase,
-#      because Docker rejects uppercase repository paths)
-#    * schema, seed and initial super-admin: the container runs
-#      `prisma migrate deploy`, the idempotent seed and `next start`
+#      because Docker rejects uppercase repository paths). The image tag is
+#      derived from the latest published release
+#    * schema, seed and initial super-admin: the tools container runs
+#      `prisma migrate deploy` and the idempotent seed; the super-admin
+#      password is stored encrypted in .env
 #
 #  Usage:
 #    sudo bash deploy/install.sh              prepare the host, then menu
@@ -24,6 +28,8 @@
 #    sudo bash deploy/install.sh --upgrade     pull the image tag and recreate
 #    sudo bash deploy/install.sh --upgrade --image-tag 0.3.0-rc.1
 #                                               upgrade to a specific tag
+#    sudo bash deploy/install.sh --rotate-admin-password
+#                                               replace the super-admin password
 #    sudo bash deploy/install.sh --yes        non-interactive (no prompts)
 #    sudo bash deploy/install.sh --help        this message
 #
@@ -45,11 +51,15 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.13"
+DEFAULT_TAG="0.2.0-alpha.14"
+# The repository the installer asks for the published releases. The image tag
+# of an update is derived from the latest published release; the pinned
+# DEFAULT_TAG is only the fallback when GitHub cannot be reached.
+RELEASE_REPO="MASolutionExpert/PlugLMS"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.5.0"
+INSTALLER_VERSION="1.6.0"
 # The database is a host package, not a container: the application connects to
 # it over the loopback interface, so no database image is ever pulled.
 DB_HOST="127.0.0.1"
@@ -91,6 +101,7 @@ Usage:
   sudo bash deploy/install.sh --menu           open the management menu
   sudo bash deploy/install.sh --upgrade        pull the image tag and recreate
   sudo bash deploy/install.sh --upgrade --image-tag 0.3.0-rc.1
+  sudo bash deploy/install.sh --rotate-admin-password
   sudo bash deploy/install.sh --status         what is running right now
   sudo bash deploy/install.sh --help           this message
 
@@ -113,6 +124,7 @@ while [[ $# -gt 0 ]]; do
     --status)     MODE="status"; shift ;;
     --menu)       MODE="menu"; shift ;;
     --upgrade)    MODE="upgrade"; shift ;;
+    --rotate-admin-password) MODE="rotate-password"; shift ;;
     --yes|-y)     ASSUME_YES=1; shift ;;
     --image-tag)  [[ $# -ge 2 ]] || die "--image-tag needs a value"; TAG_OVERRIDE="$2"; shift 2 ;;
     --help|-h)    usage; exit 0 ;;
@@ -512,6 +524,9 @@ write_fresh_env() {
   pg_pass="$(rand_password)"
   enc_key="$(rand_hex32)"
   admin_pass="$(rand_password)"
+  # The generated password is shown to the operator once, right after it has
+  # been encrypted into the .env.
+  ADMIN_PASSWORD_GENERATED=1
   app_port="${APP_PORT:-8080}"
   tag="${TAG_OVERRIDE:-${DEFAULT_TAG}}"
   umask 077
@@ -527,16 +542,22 @@ write_fresh_env() {
     printf 'POSTGRES_USER=pluglms\n'
     printf 'POSTGRES_PASSWORD=%s\n' "${pg_pass}"
     printf 'POSTGRES_DB=pluglms\n'
-    printf 'DATABASE_URL=postgresql://pluglms:%s@127.0.0.1:5432/pluglms?schema=public\n\n' "${pg_pass}"
+    printf 'DATABASE_URL=postgresql://pluglms:%s@127.0.0.1:5432/pluglms?schema=public\n' "${pg_pass}"
+    # The same database, addressed from inside the containers. The installer
+    # fills it in with the Docker bridge gateway address.
+    printf 'DATABASE_URL_CONTAINER=\n\n'
     printf '# JWT and settings encryption\n'
     printf 'JWT_ACCESS_SECRET=%s\n' "$(rand_secret)"
     printf 'JWT_REFRESH_SECRET=%s\n' "$(rand_secret)"
     printf 'SETTINGS_ENCRYPTION_KEY=%s\n' "${enc_key}"
     # Pepper mixed into the OTP hash (HMAC-SHA-256).
     printf 'OTP_PEPPER=%s\n\n' "$(rand_secret)"
-    printf '# Initial super-admin (consumed by the first seed run only)\n'
+    printf '# Initial super-admin (consumed by the first seed run only).\n'
+    printf '# The installer encrypts the password right after the tools image is\n'
+    printf '# pulled; only SUPER_ADMIN_PASSWORD_ENCRYPTED stays in this file.\n'
     printf 'SUPER_ADMIN_USERNAME=superadmin\n'
     printf 'SUPER_ADMIN_PASSWORD=%s\n' "${admin_pass}"
+    printf 'SUPER_ADMIN_PASSWORD_ENCRYPTED=\n'
     printf 'SUPER_ADMIN_PHONE=\n\n'
     printf '# SMS (can be re-configured later from the super-admin panel)\n'
     printf 'SMS_PROVIDER=console\n'
@@ -647,6 +668,8 @@ ensure_env() {
     prompt_password admin_pass "Super-admin password (blank to keep the generated one)"
     if [[ -n "${admin_pass}" ]]; then
       env_set SUPER_ADMIN_PASSWORD "${admin_pass}"
+      # The operator knows this password, so it is not shown again.
+      ADMIN_PASSWORD_GENERATED=0
     fi
     note "SMS and webinar (PlugNmeet) can be configured later from the super-admin panel."
     if confirm "Start the installation now?" "yes"; then
@@ -659,13 +682,23 @@ ensure_env() {
   # The application refuses to start in production without an OTP pepper and a
   # public origin, so both are prepared before the stack is started.
   ensure_runtime_config
+  # The database target and the URL the containers use are prepared before the
+  # checks below: an .env written by an older installer has neither of them.
+  normalize_database_target
+  ensure_container_database_url || die "the database URL for the containers could not be prepared"
   missing=0
-  for key in DATABASE_URL JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER APP_ORIGIN SUPER_ADMIN_PASSWORD; do
+  for key in DATABASE_URL DATABASE_URL_CONTAINER JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER APP_ORIGIN; do
     if [[ -z "$(env_get "${key}")" ]]; then
       err "missing or empty in ${ENV_FILE}: ${key}"
       missing=1
     fi
   done
+  # The password may still be plain when the .env was written by an older
+  # installer: it is encrypted later, once the tools image has been pulled.
+  if [[ -z "$(env_get SUPER_ADMIN_PASSWORD_ENCRYPTED)" && -z "$(env_get SUPER_ADMIN_PASSWORD)" ]]; then
+    err "missing or empty in ${ENV_FILE}: SUPER_ADMIN_PASSWORD_ENCRYPTED"
+    missing=1
+  fi
   [[ "${missing}" == "0" ]] || die "fill the reported keys in ${ENV_FILE} and run the installer again"
   # The application has no fallback signing secret and refuses to start with a
   # weak one, so an unusable secret is reported here instead of failing later
@@ -699,7 +732,6 @@ ensure_env() {
   [[ -n "${APP_PORT}" ]] || { APP_PORT="8080"; env_set APP_PORT "${APP_PORT}"; }
   IMAGE_TAG="$(env_get IMAGE_TAG)"
   normalize_image_owner
-  normalize_database_target
 }
 
 # ---------------------------------------------------------------------------
@@ -1005,29 +1037,47 @@ ensure_database_objects() {
   ok "the PostgreSQL role ${db_user} and database ${db_name} are ready"
 }
 
-# Makes sure the application can connect over the loopback interface with its
-# password. Some distributions ship an "ident" rule for 127.0.0.1, which would
-# reject the password authentication of the application.
+# Makes sure the application can connect with its password, over the loopback
+# interface and from the private Docker networks. Some distributions ship an
+# "ident" rule for 127.0.0.1, which would reject the password authentication of
+# the application.
+#
+# The access rules are backed up before they are changed: a hand-edited rule
+# that breaks the access can only be restored from that copy. A failed backup
+# aborts the change.
 ensure_pg_hba_rule() {
-  local db_user db_name hba_file line tmp
+  local db_user db_name hba_file line tmp cidr missing_rule=0
   db_user="$(env_get POSTGRES_USER)"; db_user="${db_user:-pluglms}"
   db_name="$(env_get POSTGRES_DB)"; db_name="${db_name:-pluglms}"
   hba_file="$(psql_query_as_postgres "SHOW hba_file;" 2>/dev/null | tr -d '[:space:]')"
   [[ -n "${hba_file}" && -f "${hba_file}" ]] || return 0
+  backup_pg_hba || return 1
   line="host ${db_name} ${db_user} 127.0.0.1/32 md5"
-  if grep -qF "${line}" "${hba_file}"; then
-    return 0
-  fi
+  grep -qF "${line}" "${hba_file}" || missing_rule=1
+  while read -r cidr; do
+    [[ -n "${cidr}" ]] || continue
+    line="host ${db_name} ${db_user} ${cidr} md5"
+    grep -qF "${line}" "${hba_file}" || missing_rule=1
+  done < <(docker_network_cidrs)
+  [[ "${missing_rule}" == "1" ]] || return 0
   tmp="$(mktemp)"
   {
     printf '# PlugLMS installer: password access for the application role\n'
-    printf '%s\n' "${line}"
+    printf 'host %s %s 127.0.0.1/32 md5\n' "${db_name}" "${db_user}"
+    while read -r cidr; do
+      [[ -n "${cidr}" ]] || continue
+      printf 'host %s %s %s md5\n' "${db_name}" "${db_user}" "${cidr}"
+    done < <(docker_network_cidrs)
     cat "${hba_file}"
   } > "${tmp}"
-  cat "${tmp}" > "${hba_file}"
+  if ! cat "${tmp}" > "${hba_file}"; then
+    rm -f "${tmp}"
+    err "the PostgreSQL access rules ${hba_file} could not be written"
+    return 1
+  fi
   rm -f "${tmp}"
   psql_query_as_postgres "SELECT pg_reload_conf();" >/dev/null 2>&1 || true
-  ok "the PostgreSQL access rule for ${db_user} was added to ${hba_file}"
+  ok "the PostgreSQL access rules for ${db_user} now cover the Docker networks (${hba_file})"
 }
 
 # Installs the PostgreSQL server package (host install, not a container).
@@ -1082,7 +1132,10 @@ ensure_database() {
   fi
   ok "PostgreSQL is running on ${DB_HOST}:${DB_PORT}"
   ensure_database_objects || die "the application database could not be prepared"
-  ensure_pg_hba_rule || warn "the PostgreSQL access rule could not be checked"
+  # The containers reach PostgreSQL through the Docker bridge gateway, so the
+  # server has to listen there and the access rules have to allow it.
+  ensure_postgres_listen_addresses || die "PostgreSQL could not be prepared for the Docker bridge"
+  ensure_pg_hba_rule || die "the PostgreSQL access rules could not be prepared"
 }
 
 # Reads DATABASE_URL, decides between the local and an external database and
@@ -1127,6 +1180,265 @@ normalize_database_target() {
 }
 
 # ---------------------------------------------------------------------------
+# release discovery
+# ---------------------------------------------------------------------------
+# The image tag of an update is derived from the latest published release of
+# the repository, so the installer never deploys an outdated image by accident.
+# The pinned DEFAULT_TAG is only the fallback when GitHub cannot be reached.
+derive_release_tag() {
+  local json tag
+  json="$(curl_ -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/${RELEASE_REPO}/releases?per_page=10" 2>/dev/null || true)"
+  [[ -n "${json}" ]] || return 1
+  if have jq; then
+    tag="$(printf '%s' "${json}" | jq -r '[.[] | select(.draft == false)][0].tag_name // empty' 2>/dev/null || true)"
+  else
+    tag="$(printf '%s' "${json}" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 \
+          | sed -e 's/.*"tag_name"[[:space:]]*:[[:space:]]*"//' -e 's/"$//' || true)"
+  fi
+  [[ -n "${tag}" ]] || return 1
+  printf '%s' "${tag#v}"
+}
+
+# The gateway address of the Docker bridge. The containers reach the host
+# services (PostgreSQL) through it.
+docker_gateway_ip() {
+  local ip
+  ip="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null | head -n 1 || true)"
+  if [[ -z "${ip}" ]]; then
+    ip="$(docker network inspect pluglms_default --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null | head -n 1 || true)"
+  fi
+  [[ -n "${ip}" ]] || return 1
+  printf '%s' "${ip}"
+}
+
+# The private network ranges the containers may use. Docker allocates them from
+# 172.16.0.0/12 by default; the detected bridge subnet is added when the host
+# uses a different pool.
+docker_network_cidrs() {
+  local subnet
+  printf '172.16.0.0/12\n'
+  subnet="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Subnet}}' 2>/dev/null | head -n 1 || true)"
+  if [[ -n "${subnet}" && "${subnet}" != "172.16.0.0/12" ]]; then
+    printf '%s\n' "${subnet}"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# PostgreSQL configuration
+# ---------------------------------------------------------------------------
+# Backs up a PostgreSQL configuration file before it is modified. The copy is
+# the only way back when a hand-edited rule breaks the access; a failed backup
+# aborts the change.
+backup_postgres_conf() {
+  local src="$1" label="${2:-configuration}" out dir
+  [[ -f "${src}" ]] || { err "the PostgreSQL ${label} file ${src} does not exist"; return 1; }
+  dir="${BACKUP_DIR}"
+  if ! mkdir -p "${dir}"; then
+    err "the backup directory ${dir} could not be created"
+    return 1
+  fi
+  out="${dir}/$(basename "${src}").$(date +%Y%m%d-%H%M%S).bak"
+  if ! cp -p "${src}" "${out}"; then
+    err "the PostgreSQL ${label} file ${src} could not be backed up to ${out}"
+    return 1
+  fi
+  ok "the PostgreSQL ${label} file was backed up to ${out}"
+}
+
+# Backs up the PostgreSQL access rules (pg_hba.conf) before they are changed.
+backup_pg_hba() {
+  local hba_file
+  hba_file="$(psql_query_as_postgres "SHOW hba_file;" 2>/dev/null | tr -d '[:space:]')"
+  [[ -n "${hba_file}" && -f "${hba_file}" ]] || return 0
+  backup_postgres_conf "${hba_file}" "access rules"
+}
+
+# Restarts the PostgreSQL service with whichever init system the host uses.
+restart_postgres_service() {
+  local rc=0
+  if have systemctl; then
+    systemctl restart postgresql >/dev/null 2>&1 && return 0
+    rc=$?
+  fi
+  if have service; then
+    service postgresql restart >/dev/null 2>&1 && return 0
+    rc=$?
+  fi
+  if have pg_ctlcluster; then
+    local ver
+    for ver in 16 15 14 13 12; do
+      pg_ctlcluster "${ver}" main restart >/dev/null 2>&1 && return 0
+    done
+  fi
+  return "${rc}"
+}
+
+# Makes sure PostgreSQL listens on the Docker bridge gateway, so the
+# containers can reach it. The configuration file is backed up first and a
+# failed backup aborts the change.
+ensure_postgres_listen_addresses() {
+  local gateway current conf_file tmp
+  gateway="$(docker_gateway_ip)" || gateway=""
+  [[ -n "${gateway}" ]] || return 0
+  current="$(psql_query_as_postgres "SHOW listen_addresses;" 2>/dev/null | tr -d '[:space:]')"
+  [[ -n "${current}" ]] || return 0
+  [[ "${current}" == "*" ]] && return 0
+  case ",${current}," in
+    *",${gateway},"*) return 0 ;;
+  esac
+  conf_file="$(psql_query_as_postgres "SHOW config_file;" 2>/dev/null | tr -d '[:space:]')"
+  if [[ -z "${conf_file}" || ! -f "${conf_file}" ]]; then
+    err "the PostgreSQL configuration file could not be located"
+    return 1
+  fi
+  backup_postgres_conf "${conf_file}" "configuration" || return 1
+  tmp="$(mktemp)"
+  {
+    printf '\n# PlugLMS installer: allow the Docker containers to reach PostgreSQL\n'
+    printf "listen_addresses = '%s, %s'\n" "${current}" "${gateway}"
+    cat "${conf_file}"
+  } > "${tmp}"
+  if ! cat "${tmp}" > "${conf_file}"; then
+    rm -f "${tmp}"
+    err "the PostgreSQL configuration file ${conf_file} could not be written"
+    return 1
+  fi
+  rm -f "${tmp}"
+  restart_postgres_service || { err "the PostgreSQL service could not be restarted after the configuration change"; return 1; }
+  wait_for_postgres || { err "PostgreSQL did not accept connections after the configuration change"; return 1; }
+  ok "PostgreSQL now listens on ${gateway} as well"
+}
+
+# ---------------------------------------------------------------------------
+# container database URL and super-admin credential
+# ---------------------------------------------------------------------------
+# DATABASE_URL for the containers: the same database, addressed through the
+# Docker bridge gateway instead of the loopback interface.
+ensure_container_database_url() {
+  local gateway url user pass name port enc_pass new_url
+  url="$(env_get DATABASE_URL)"
+  [[ -n "${url}" ]] || { err "DATABASE_URL is empty in ${ENV_FILE}"; return 1; }
+  if [[ "${DB_EXTERNAL}" == "1" ]]; then
+    # An external database is reachable from the containers as it is.
+    if [[ "$(env_get DATABASE_URL_CONTAINER)" != "${url}" ]]; then
+      env_set DATABASE_URL_CONTAINER "${url}"
+    fi
+    return 0
+  fi
+  gateway="$(docker_gateway_ip)" || gateway=""
+  if [[ -z "${gateway}" ]]; then
+    err "the Docker bridge gateway could not be determined; the containers cannot reach PostgreSQL"
+    return 1
+  fi
+  parse_database_url "${url}"
+  user="${DB_URL_USER:-pluglms}"
+  pass="${DB_URL_PASSWORD:-$(env_get POSTGRES_PASSWORD)}"
+  name="${DB_URL_NAME:-pluglms}"
+  port="${DB_URL_PORT:-${DB_PORT}}"
+  enc_pass="$(url_encode "${pass}")"
+  new_url="postgresql://$(url_encode "${user}"):${enc_pass}@${gateway}:${port}/${name}?schema=public"
+  if [[ "$(env_get DATABASE_URL_CONTAINER)" != "${new_url}" ]]; then
+    env_set DATABASE_URL_CONTAINER "${new_url}"
+    note "DATABASE_URL_CONTAINER in ${ENV_FILE} points to the Docker bridge gateway (${gateway})"
+  fi
+}
+
+# Encrypts a password with the tools image and prints the encrypted payload.
+encrypt_super_admin_password() {
+  local plain="$1" out_file payload
+  out_file="$(mktemp)"
+  # The password is exported, not passed on the command line: the value must
+  # not show up in the process list.
+  if ! ( export NEW_SUPER_ADMIN_PASSWORD="${plain}"; \
+         compose run --rm -T -e NEW_SUPER_ADMIN_PASSWORD migrate \
+           node scripts/rotate-super-admin-password.js --encrypt-only ) > "${out_file}" 2>&1; then
+    cat "${out_file}" >&2
+    rm -f "${out_file}"
+    return 1
+  fi
+  payload="$(sed -n 's/^ENCRYPTED=//p' "${out_file}" | head -n 1)"
+  rm -f "${out_file}"
+  [[ -n "${payload}" ]] || return 1
+  printf '%s' "${payload}"
+}
+
+# Makes sure the .env holds the super-admin password in encrypted form. A
+# plain value (an .env written by an older installer) is encrypted once and
+# then removed from the file.
+ensure_super_admin_credential() {
+  local plain encrypted payload
+  encrypted="$(env_get SUPER_ADMIN_PASSWORD_ENCRYPTED)"
+  plain="$(env_get SUPER_ADMIN_PASSWORD)"
+  if [[ -n "${encrypted}" ]]; then
+    if [[ -n "${plain}" ]]; then
+      env_unset SUPER_ADMIN_PASSWORD
+      note "the plain super-admin password was removed from ${ENV_FILE}"
+    fi
+    return 0
+  fi
+  [[ -n "${plain}" ]] || die "no super-admin password is configured; set SUPER_ADMIN_PASSWORD_ENCRYPTED in ${ENV_FILE}"
+  payload="$(encrypt_super_admin_password "${plain}")" || die "the super-admin password could not be encrypted"
+  env_set SUPER_ADMIN_PASSWORD_ENCRYPTED "${payload}"
+  env_unset SUPER_ADMIN_PASSWORD
+  ok "the super-admin password is stored encrypted in ${ENV_FILE}"
+  if [[ "${ADMIN_PASSWORD_GENERATED:-0}" == "1" ]]; then
+    printf '\n'
+    printf ' Super-admin password (shown once, store it now): %s\n' "${plain}"
+    printf '\n'
+    ADMIN_PASSWORD_GENERATED=0
+  fi
+}
+
+# Replaces the super-admin password: the new password is applied in the
+# database and stored encrypted in the .env.
+do_rotate_password() {
+  step "Rotating the super-admin password"
+  bootstrap_host
+  preflight
+  [[ -f "${ENV_FILE}" ]] || die "no ${ENV_FILE} found; run the installer first"
+  detect_compose || die "Docker Compose is required"
+  normalize_image_owner
+  normalize_database_target
+  ensure_container_database_url || die "the database URL for the containers could not be prepared"
+  APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
+  ensure_runtime_config
+  ensure_database || die "PostgreSQL could not be prepared on this host"
+  fetch_image || die "the configured image tag could not be pulled"
+  local new_pass generated=0 out_file payload
+  if interactive; then
+    prompt_password new_pass "New super-admin password (blank to generate one)"
+  fi
+  if [[ -z "${new_pass}" ]]; then
+    new_pass="$(rand_password)"
+    generated=1
+  fi
+  out_file="$(mktemp)"
+  # The password is exported, not passed on the command line: the value must
+  # not show up in the process list.
+  if ! ( export NEW_SUPER_ADMIN_PASSWORD="${new_pass}"; \
+         compose run --rm -T -e NEW_SUPER_ADMIN_PASSWORD migrate \
+           node scripts/rotate-super-admin-password.js --apply ) > "${out_file}" 2>&1; then
+    cat "${out_file}" >&2
+    rm -f "${out_file}"
+    die "the super-admin password could not be rotated"
+  fi
+  payload="$(sed -n 's/^ENCRYPTED=//p' "${out_file}" | head -n 1)"
+  rm -f "${out_file}"
+  [[ -n "${payload}" ]] || die "the password rotation did not return an encrypted password"
+  env_set SUPER_ADMIN_PASSWORD_ENCRYPTED "${payload}"
+  env_unset SUPER_ADMIN_PASSWORD
+  ok "the super-admin password was rotated and stored encrypted in ${ENV_FILE}"
+  if [[ "${generated}" == "1" ]]; then
+    printf '\n'
+    printf ' New super-admin password (shown once, store it now): %s\n' "${new_pass}"
+    printf '\n'
+  fi
+  note "the new password is used from the next login on"
+}
+
+# ---------------------------------------------------------------------------
 # stack lifecycle
 # ---------------------------------------------------------------------------
 app_container_id() {
@@ -1153,30 +1465,42 @@ service_container_state() {
 
 fetch_image() {
   step "Pulling the release image"
-  local owner repo tag tag_lc
+  local owner repo tools_repo tag tag_lc
   owner="$(lowercase "${GHCR_OWNER:-${DEFAULT_GHCR_OWNER}}")"
   repo="ghcr.io/${owner}/pluglms"
+  tools_repo="ghcr.io/${owner}/pluglms-tools"
   tag="${IMAGE_TAG:-${DEFAULT_TAG}}"
   tag_lc="$(lowercase "${tag}")"
   info "image: ${repo}:${tag}"
-  if docker pull "${repo}:${tag}"; then
-    ok "pulled ${repo}:${tag}"
-    sync_image_env "${owner}" "${tag}"
-    return 0
-  fi
-  # The release tags are published in lowercase; an older .env may still carry
-  # a mixed-case tag, so retry once with the normalized tag before failing.
-  if [[ "${tag_lc}" != "${tag}" ]]; then
-    warn "tag '${tag}' could not be pulled; retrying with '${tag_lc}'"
-    if docker pull "${repo}:${tag_lc}"; then
-      ok "pulled ${repo}:${tag_lc}"
-      sync_image_env "${owner}" "${tag_lc}"
-      return 0
+  if ! docker pull "${repo}:${tag}"; then
+    # The release tags are published in lowercase; an older .env may still carry
+    # a mixed-case tag, so retry once with the normalized tag before failing.
+    if [[ "${tag_lc}" != "${tag}" ]]; then
+      warn "tag '${tag}' could not be pulled; retrying with '${tag_lc}'"
+      if docker pull "${repo}:${tag_lc}"; then
+        tag="${tag_lc}"
+      else
+        err "could not pull ${repo}:${tag}"
+        note "check that the release tag exists and that the host can reach ghcr.io"
+        return 1
+      fi
+    else
+      err "could not pull ${repo}:${tag}"
+      note "check that the release tag exists and that the host can reach ghcr.io"
+      return 1
     fi
   fi
-  err "could not pull ${repo}:${tag}"
-  note "check that the release tag exists and that the host can reach ghcr.io"
-  return 1
+  ok "pulled ${repo}:${tag}"
+  sync_image_env "${owner}" "${tag}"
+  # The migrations and the seed run in the tools image, so it is pulled as
+  # well: a stack that cannot migrate must not start.
+  info "image: ${tools_repo}:${tag}"
+  if ! docker pull "${tools_repo}:${tag}"; then
+    err "could not pull ${tools_repo}:${tag}"
+    note "the migration image is missing; the stack cannot be started"
+    return 1
+  fi
+  ok "pulled ${tools_repo}:${tag}"
 }
 
 start_stack() {
@@ -1201,6 +1525,19 @@ start_stack() {
       return 1
     fi
   done
+  # The migrations and the seed run in a one-shot container: a non-zero exit
+  # code means the schema or the seed failed and the app must not be used.
+  local migrate_state migrate_code
+  migrate_state="$(service_container_state migrate)"
+  if [[ "${migrate_state}" == "exited" ]]; then
+    migrate_code="$(docker inspect --format '{{.State.ExitCode}}' "$(service_container_id migrate)" 2>/dev/null || echo 1)"
+    if [[ "${migrate_code}" != "0" ]]; then
+      err "the migrations and the seed failed (exit code ${migrate_code})"
+      COMPOSE_PROJECT_NAME=pluglms compose logs --tail 40 migrate || true
+      return 1
+    fi
+    ok "the migrations and the seed finished successfully"
+  fi
   ok "containers are starting"
 }
 
@@ -1283,7 +1620,8 @@ print_summary() {
   printf ' URL:        http://<server-ip>:%s\n' "${port:-8080}"
   printf ' Health:     http://<server-ip>:%s%s\n' "${port:-8080}" "${HEALTH_PATH}"
   printf ' Username:   %s\n' "${admin:-superadmin}"
-  printf ' Password:   stored in %s (SUPER_ADMIN_PASSWORD)\n' "${ENV_FILE}"
+  printf ' Password:   encrypted in %s (SUPER_ADMIN_PASSWORD_ENCRYPTED)\n' "${ENV_FILE}"
+  printf ' Rotate it:  sudo bash deploy/install.sh --rotate-admin-password\n'
   printf '\n'
   printf ' Next steps:\n'
   printf '   1. Open the URL and sign in as the super admin.\n'
@@ -1305,6 +1643,7 @@ do_install() {
   ensure_env
   ensure_database || die "PostgreSQL could not be prepared on this host"
   fetch_image || die "the configured image tag could not be pulled; adjust IMAGE_TAG or --image-tag and try again"
+  ensure_super_admin_credential || die "the super-admin password could not be stored encrypted"
   start_stack || die "the containers could not be started"
   wait_for_health || die "the application did not become healthy"
   print_summary
@@ -1318,27 +1657,45 @@ do_update() {
   if [[ ! -f "${ENV_FILE}" ]]; then
     die "no ${ENV_FILE} found; run the installer first (or --yes to install)"
   fi
-  local current="$(env_get IMAGE_TAG)"
-  if interactive && [[ -z "${TAG_OVERRIDE}" ]]; then
-    prompt TAG_OVERRIDE "Image tag to deploy" "${current:-${DEFAULT_TAG}}"
+  local current="$(env_get IMAGE_TAG)" release_tag default_tag
+  # The deployed tag comes from the latest published release; the pinned tag is
+  # only the fallback when GitHub cannot be reached.
+  release_tag="$(derive_release_tag || true)"
+  if [[ -n "${release_tag}" ]]; then
+    default_tag="${release_tag}"
+    note "the latest published release is ${release_tag}"
+  else
+    default_tag="${DEFAULT_TAG}"
+    warn "the latest published release could not be read; falling back to ${DEFAULT_TAG}"
+  fi
+  if [[ -z "${TAG_OVERRIDE}" ]]; then
+    if interactive; then
+      prompt TAG_OVERRIDE "Image tag to deploy" "${default_tag}"
+    else
+      TAG_OVERRIDE="${default_tag}"
+    fi
   fi
   [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
   IMAGE_TAG="$(env_get IMAGE_TAG)"
   normalize_image_owner
   normalize_database_target
+  ensure_container_database_url || die "the database URL for the containers could not be prepared"
   APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
   # An .env written by an older installer has no OTP pepper and maybe no public
   # origin: both are prepared here, because the new image refuses to start
   # without them.
   ensure_runtime_config
+  # A failed backup aborts the update: the stack is not touched without a
+  # recoverable copy of the database.
   if confirm "Back up the database before updating?" "yes"; then
-    do_backup || warn "backup failed; continuing with the update"
+    do_backup || die "the database backup failed; the update was aborted and nothing was changed"
   fi
   if [[ "${IMAGE_TAG}" == "${current}" ]]; then
     note "the configured tag is already ${IMAGE_TAG}; recreating it anyway"
   fi
   ensure_database || die "PostgreSQL could not be prepared on this host"
   fetch_image || die "could not pull the release image; adjust IMAGE_TAG or --image-tag and try again"
+  ensure_super_admin_credential || die "the super-admin password could not be stored encrypted"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the update"
   ok "update finished (image ${IMAGE_TAG})"
@@ -1404,8 +1761,10 @@ do_rollback() {
     note "rollback cancelled"
     return 0
   fi
+  # A failed backup aborts the rollback: the stack is not touched without a
+  # recoverable copy of the database.
   if confirm "Back up the database before rolling back?" "yes"; then
-    do_backup || warn "backup failed; continuing with the rollback"
+    do_backup || die "the database backup failed; the rollback was aborted and nothing was changed"
   fi
   env_set IMAGE_TAG "${target}"
   IMAGE_TAG="${target}"
@@ -1414,6 +1773,7 @@ do_rollback() {
   ensure_runtime_config
   detect_compose || die "Docker Compose is required"
   normalize_database_target
+  ensure_container_database_url || die "the database URL for the containers could not be prepared"
   ensure_database || die "PostgreSQL could not be prepared on this host"
   fetch_image || die "could not pull the target image"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
@@ -1431,7 +1791,7 @@ print_banner() {
   fi
   printf '\n'
   printf '%s%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
-  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.5.0}"
+  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.6.0}"
   printf '%s%s %s%s\n' "$C_BLUE" '  image tag' "$C_OFF" "${banner_tag:-<not installed>}"
   printf '%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
   printf '\n'
@@ -1445,6 +1805,7 @@ print_menu() {
   printf '  4) Container logs\n'
   printf '  5) Back up the database\n'
   printf '  6) Roll back to a previous image tag\n'
+  printf '  7) Rotate the super-admin password\n'
   printf '  q) Quit\n'
 }
 
@@ -1468,6 +1829,7 @@ menu_loop() {
       4) do_logs ;;
       5) do_backup ;;
       6) do_rollback ;;
+      7) do_rotate_password ;;
       q|Q|"") printf 'bye\n'; return 0 ;;
       *) printf '%s is not a valid option.\n' "${choice}" ;;
     esac
@@ -1495,6 +1857,10 @@ main() {
     upgrade)
       require_root
       do_update
+      ;;
+    rotate-password)
+      require_root
+      do_rotate_password
       ;;
     install)
       require_root

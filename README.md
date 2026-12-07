@@ -85,6 +85,7 @@ Compose plugin) and then opens an interactive menu:
   4) Container logs
   5) Back up the database
   6) Roll back to a previous image tag
+  7) Rotate the super-admin password
   q) Quit
 ```
 
@@ -94,31 +95,44 @@ run or a provisioning script should use:
 ```bash
 sudo bash deploy/install.sh --yes                       # install/repair, no prompts
 sudo bash deploy/install.sh --upgrade                   # pull the tag and recreate
-sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.13
+sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.14
                                                         # upgrade to a specific tag
+sudo bash deploy/install.sh --rotate-admin-password     # rotate the super-admin password
 sudo bash deploy/install.sh --status                    # what is running right now
 sudo bash deploy/install.sh --menu                      # open the menu explicitly
 ```
 
 The installer: installs the host packages + Docker + Compose if needed → installs PostgreSQL as a
 host package and starts it as a host service → creates `.env` with random secrets (or keeps the
-existing one) → pulls the image (`ghcr.io/<owner>/pluglms:<tag>`) → starts the Next.js app →
-waits for health → prints the URL and login details.
+existing one) → pulls the images (`ghcr.io/<owner>/pluglms:<tag>` and
+`ghcr.io/<owner>/pluglms-tools:<tag>`) → runs the migrations and the seed in the one-shot tools
+container → starts the Next.js app → waits for health → prints the URL and login details.
 Docker only accepts lowercase repository paths, so the image owner and tag are normalized
 before the pull and the corrected values are written back to `.env`; an `.env` written by an
 older installer is repaired automatically instead of failing the pull.
-The container itself runs `prisma migrate deploy → seed → next start` as a fail-fast startup
-command, so the schema and the super-admin account are created on first boot.
+An update pulls the tag of the **latest published release** (read from the GitHub API; the
+pinned `DEFAULT_TAG` is only the fallback when GitHub cannot be reached) and is aborted when the
+database backup fails — nothing is changed without a recoverable copy of the data.
+The migrations and the seed run in a separate one-shot container (`pluglms-tools`), never in the
+application container: the app image holds only the Next.js standalone server and starts after
+the migration job finished successfully.
 The database is **not** a container: PostgreSQL is installed with the distribution package
-manager (`apt`/`dnf`/`yum`/`apk`), runs as a host service on `127.0.0.1:5432` and stores its
-data in the host's own PostgreSQL data directory. The installer creates the application role
-and database (`POSTGRES_USER` / `POSTGRES_DB`) and points `DATABASE_URL` at the local server,
-so no database image is ever pulled from a registry. If `DATABASE_URL` points to a database
-outside this host, that external server is used as it is and no local database is managed.
+manager (`apt`/`dnf`/`yum`/`apk`), runs as a host service and stores its data in the host's own
+PostgreSQL data directory. The installer creates the application role and database
+(`POSTGRES_USER` / `POSTGRES_DB`) and points `DATABASE_URL` at the local server, so no database
+image is ever pulled from a registry. The containers reach the host database through the Docker
+bridge gateway: the installer publishes `DATABASE_URL_CONTAINER` (the same database, addressed
+from inside the container), prepares the PostgreSQL listen addresses and the access rules
+(`pg_hba.conf`, backed up before every change) and aborts when that preparation fails. If
+`DATABASE_URL` points to a database outside this host, that external server is used as it is and
+no local database is managed.
 
 - App: `http://SERVER_IP:8080`
 - Health endpoint: `http://SERVER_IP:8080/api/health`
-- The super admin password is in `.env` (`SUPER_ADMIN_PASSWORD`) — change it after the first login.
+- The super admin password is stored encrypted in `.env`
+  (`SUPER_ADMIN_PASSWORD_ENCRYPTED`, AES-256-GCM with `SETTINGS_ENCRYPTION_KEY`) — the plain
+  password is never written to the file. Rotate it with
+  `sudo bash deploy/install.sh --rotate-admin-password`.
 
 ### Required runtime configuration
 

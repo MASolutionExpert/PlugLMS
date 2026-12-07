@@ -5,12 +5,13 @@
 const { PrismaClient } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
 const bcrypt = require('bcryptjs');
+const { resolveSuperAdminPassword } = require('./admin-credentials');
 
 // Prisma 7 requires a driver adapter; a bare `new PrismaClient()` throws.
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
   console.error('[seed] DATABASE_URL is not set; cannot initialize PrismaClient.');
-  process.exitCode = 1;
+  process.exit(1);
 }
 const adapter = new PrismaPg({ connectionString });
 const prisma = new PrismaClient({ adapter });
@@ -100,15 +101,34 @@ async function seedRbac() {
 
 async function createSuperAdmin() {
   const username = process.env.SUPER_ADMIN_USERNAME || 'superadmin';
-  const password = process.env.SUPER_ADMIN_PASSWORD;
   const phone = process.env.SUPER_ADMIN_PHONE;
+
+  // The password is read from the encrypted value in `.env`; the plain value is
+  // only accepted for an `.env` written by an older installer.
+  const credential = resolveSuperAdminPassword();
+  if (credential.source === 'SUPER_ADMIN_PASSWORD') {
+    console.warn(
+      '[seed] SUPER_ADMIN_PASSWORD is still stored in plain text; rotate it with ' +
+        '`deploy/install.sh --rotate-admin-password` and remove the plain value.',
+    );
+  }
 
   const existing = await prisma.user.findFirst({
     where: { roles: { some: { role: { name: 'SUPER_ADMIN' } } } },
   });
   if (existing) {
+    // An existing super admin keeps its password: the seed never resets it.
     console.log('[seed] Super admin already exists; skipping.');
     return;
+  }
+
+  if (!credential.password) {
+    // Creating an account without a password would leave an admin that cannot
+    // log in, so the seed fails instead of writing a broken row.
+    throw new Error(
+      'No super-admin password is configured. Set SUPER_ADMIN_PASSWORD_ENCRYPTED in .env ' +
+        '(deploy/install.sh writes it) and run the seed again.',
+    );
   }
 
   let dbPhone = '9000000000';
@@ -116,7 +136,7 @@ async function createSuperAdmin() {
     dbPhone = normalizePhone(phone) || dbPhone;
   }
 
-  const passwordHash = password ? await bcrypt.hash(password, 10) : null;
+  const passwordHash = await bcrypt.hash(credential.password, 10);
   const user = await prisma.user.create({
     data: {
       fullName: 'سوپر ادمین', // user-facing, shown in the UI

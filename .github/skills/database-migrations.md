@@ -74,9 +74,11 @@ Then verify on a **clean** database before release (see Verification below).
 
 ## Container startup contract
 
-The image command runs `prisma migrate deploy` → `node prisma/seed.js` → `next start` with `sh -c`,
-failing fast on the first non-zero exit. Any failure aborts boot rather than serving a broken
-instance. Do not weaken this.
+The migrations and the seed run in a **separate one-shot tools container**
+(`prisma migrate deploy` → `node prisma/seed.js`), failing fast on the first non-zero exit. The
+application container starts only after that job finished successfully
+(`service_completed_successfully`); the application image never migrates the database. Any failure
+aborts boot rather than serving a broken instance. Do not weaken this.
 
 ## Verification (do this before any release that changes schema)
 

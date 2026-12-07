@@ -175,8 +175,11 @@ lost, and that every schema change is reviewable and reversible.
   deploy`'s job exclusively.
 - Seed and migrations must stay in sync: if a migration adds a table that needs default rows, the
   seed (not the migration) provides those rows.
-- The container command runs `migrate deploy → seed → next start` with `sh -c` and fails fast on the
-  first non-zero exit, so any failure aborts startup instead of booting a broken instance.
+- The migrations and the seed run in a **separate one-shot tools container**
+  (`prisma migrate deploy → node prisma/seed.js`) and fail fast on the first non-zero exit. The
+  application container starts only after that job finished successfully
+  (`service_completed_successfully`), so any failure aborts startup instead of booting a broken
+  instance. The application image itself never migrates the database.
 
 ### 7.7) Migration verification before release
 

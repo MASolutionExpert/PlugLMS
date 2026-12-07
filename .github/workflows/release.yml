@@ -51,6 +51,8 @@ jobs:
         with:
           context: .
           file: Dockerfile
+          # The runtime image holds only the Next.js standalone server.
+          target: runtime
           push: true
           build-args: |
             PLUGLMS_VERSION=${{ github.ref_name }}
@@ -64,20 +66,42 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Fail loudly if the tag is not retrievable; a silently-broken image must
+      # The migrations and the seed run in a separate one-shot image, so it is
+      # built and pushed under its own tag: the operator pulls it with the same
+      # release tag.
+      - name: Build & push tools image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          # The tools image holds the Prisma CLI, the schema, the migrations,
+          # the seed and the credential helpers.
+          target: tools
+          push: true
+          tags: |
+            ghcr.io/${{ steps.norm.outputs.owner_lc }}/pluglms-tools:${{ steps.norm.outputs.ver }}
+            ghcr.io/${{ steps.norm.outputs.owner_lc }}/pluglms-tools:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Fail loudly if a tag is not retrievable; a silently-broken image must
       # never reach an operator's server.
-      - name: Verify the pushed tag is pullable
+      - name: Verify the pushed tags are pullable
         env:
           OWNER_LC: ${{ steps.norm.outputs.owner_lc }}
           VER_LC: ${{ steps.norm.outputs.ver }}
         run: |
-          for i in 1 2 3; do
-            if docker buildx imagetools inspect "ghcr.io/${OWNER_LC}/pluglms:${VER_LC}" > /dev/null; then
-              echo "Verified ghcr.io/${OWNER_LC}/pluglms:${VER_LC} is pullable."
-              exit 0
-            fi
-            echo "Attempt ${i} failed; retrying in 15s..."
-            sleep 15
+          for image in "pluglms" "pluglms-tools"; do
+            for i in 1 2 3; do
+              if docker buildx imagetools inspect "ghcr.io/${OWNER_LC}/${image}:${VER_LC}" > /dev/null; then
+                echo "Verified ghcr.io/${OWNER_LC}/${image}:${VER_LC} is pullable."
+                break
+              fi
+              if [ "${i}" = "3" ]; then
+                echo "::error::ghcr.io/${OWNER_LC}/${image}:${VER_LC} was not retrievable after the push."
+                exit 1
+              fi
+              echo "Attempt ${i} for ${image} failed; retrying in 15s..."
+              sleep 15
+            done
           done
-          echo "::error::The image tag was not retrievable after the push."
-          exit 1

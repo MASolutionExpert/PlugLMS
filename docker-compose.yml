@@ -1,46 +1,84 @@
 # =============================================================================
-#  PlugLMS — single-stack deployment
+#  PlugLMS — deployment stack
 #
-#  The application is one container: the same Next.js process serves the UI and
-#  the API and owns the `/api/health` probe. PostgreSQL is not a container:
-#  deploy/install.sh installs it on the host as a package and runs it as a
-#  host service, and the app reaches it over 127.0.0.1 through the host
-#  network.
+#  Two containers:
+#
+#    migrate — a one-shot job. It applies the pending Prisma migrations and the
+#      idempotent seed, then exits. The runtime image never migrates the
+#      database itself.
+#    app — the Next.js standalone server. It starts only after the migrate job
+#      finished successfully (`service_completed_successfully`).
+#
+#  PostgreSQL is not a container: deploy/install.sh installs it on the host as
+#  a package and runs it as a host service. The containers reach it through the
+#  Docker bridge gateway, so the installer publishes `DATABASE_URL_CONTAINER`
+#  (the same database, addressed from inside the container).
 #
 #  Minimal `.env` values (normally written by deploy/install.sh):
 #     GHCR_OWNER=masolutionexpert
-#     IMAGE_TAG=0.2.0-alpha.13
+#     IMAGE_TAG=0.2.0-alpha.14
 #     APP_PORT=8080
 #     APP_ORIGIN=https://lms.example.com
 #     DATABASE_URL=postgresql://user:password@127.0.0.1:5432/pluglms?schema=public
+#     DATABASE_URL_CONTAINER=postgresql://user:password@172.17.0.1:5432/pluglms?schema=public
 #     JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, SETTINGS_ENCRYPTION_KEY, OTP_PEPPER
-#     SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD
+#     SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD_ENCRYPTED
 # ─────────────────────────────────────────────────────────────────────────────
 
 name: pluglms
 
 services:
+  migrate:
+    # One-shot job: migrations + seed. It is never restarted and it exits with
+    # a non-zero status when a migration or the seed fails.
+    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms-tools:${IMAGE_TAG:-0.2.0-alpha.14}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: tools
+    init: true
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL_CONTAINER:?DATABASE_URL_CONTAINER must be set in .env before starting the stack}
+      # The seed decrypts the super-admin password with this key.
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?SETTINGS_ENCRYPTION_KEY must be set in .env before starting the stack}
+      SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME:-superadmin}
+      # The password is stored encrypted; the plain form is only accepted for an
+      # .env written by an older installer (and is reported for rotation).
+      SUPER_ADMIN_PASSWORD_ENCRYPTED: ${SUPER_ADMIN_PASSWORD_ENCRYPTED:-}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
+      SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE:-}
+    networks:
+      - pluglms
+
   app:
     # Single-container deploy: the Next.js app serves both the UI and the API.
     # Docker only accepts lowercase repository paths; deploy/install.sh
     # normalizes GHCR_OWNER in .env before the stack is started.
-    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.13}
+    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.14}
     build:
       context: .
       dockerfile: Dockerfile
+      target: runtime
     # A PID-1 init (tini is also present in the node image) reaps zombies and
-    # forwards SIGTERM to `next start`, so a restart is clean.
+    # forwards SIGTERM to `node server.js`, so a restart is clean.
     init: true
     restart: unless-stopped
-    # The host network connects the container to the PostgreSQL service that
-    # runs on the host (127.0.0.1:5432) without publishing a database port.
-    network_mode: host
+    # The app starts only after the migrations and the seed succeeded.
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # The container is published on the host port; the database port is never
+    # published.
+    ports:
+      - "${APP_PORT:-8080}:${APP_PORT:-8080}"
     environment:
       NODE_ENV: production
-      # `next start` listens on this port; with the host network it is also
-      # the port the application is reachable at from outside the host.
+      # The standalone server listens on this port inside the container.
       PORT: ${APP_PORT:-8080}
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env before starting the stack}
+      HOSTNAME: 0.0.0.0
+      DATABASE_URL: ${DATABASE_URL_CONTAINER:?DATABASE_URL_CONTAINER must be set in .env before starting the stack}
       # Public base URL; participant join links are built from it. Mandatory in
       # production: the application refuses to start without it.
       APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN must be set in .env before starting the stack}
@@ -50,7 +88,6 @@ services:
       # Pepper mixed into the OTP hash; the application refuses to start without it.
       OTP_PEPPER: ${OTP_PEPPER:?OTP_PEPPER must be set in .env before starting the stack}
       SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME:-superadmin}
-      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
       SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE:-}
       SMS_PROVIDER: ${SMS_PROVIDER:-console}
       KAVENEGAR_API_KEY: ${KAVENEGAR_API_KEY:-}
@@ -79,3 +116,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    networks:
+      - pluglms
+
+networks:
+  pluglms:
+    driver: bridge
