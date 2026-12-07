@@ -46,6 +46,17 @@ export function joinLinkTtlHours(env: Record<string, string | undefined> = proce
   return value;
 }
 
+/**
+ * Verifies that the configured lifetime is usable.
+ *
+ * Called once at server startup: a container with an unusable `JOIN_LINK_TTL_HOURS` must not boot
+ * and serve traffic, because the first participant import would fail with an error that looks like
+ * an application fault.
+ */
+export function assertJoinLinkTtlConfigured(env: Record<string, string | undefined> = process.env): void {
+  joinLinkTtlHours(env);
+}
+
 /** Absolute expiry of a link issued at `issuedAt`. */
 export function joinLinkExpiry(issuedAt: Date = new Date(), env: Record<string, string | undefined> = process.env): Date {
   return new Date(issuedAt.getTime() + joinLinkTtlHours(env) * 3_600_000);

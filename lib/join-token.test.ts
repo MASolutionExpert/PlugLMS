@@ -9,6 +9,7 @@ import {
   JoinLinkConfigError,
   MAX_JOIN_LINK_TTL_HOURS,
   MIN_JOIN_LINK_TTL_HOURS,
+  assertJoinLinkTtlConfigured,
   joinLinkExpiry,
   joinLinkState,
   joinLinkTtlHours,
@@ -32,6 +33,18 @@ describe('joinLinkTtlHours', () => {
     expect(() => joinLinkTtlHours({ JOIN_LINK_TTL_HOURS: '-5' })).toThrow(JoinLinkConfigError);
     expect(() => joinLinkTtlHours({ JOIN_LINK_TTL_HOURS: '12.5' })).toThrow(JoinLinkConfigError);
     expect(() => joinLinkTtlHours({ JOIN_LINK_TTL_HOURS: '10000' })).toThrow(JoinLinkConfigError);
+  });
+});
+
+describe('assertJoinLinkTtlConfigured', () => {
+  it('accepts a usable value and the documented default', () => {
+    expect(() => assertJoinLinkTtlConfigured({})).not.toThrow();
+    expect(() => assertJoinLinkTtlConfigured({ JOIN_LINK_TTL_HOURS: '24' })).not.toThrow();
+  });
+
+  it('refuses to start with an unusable value', () => {
+    expect(() => assertJoinLinkTtlConfigured({ JOIN_LINK_TTL_HOURS: 'soon' })).toThrow(JoinLinkConfigError);
+    expect(() => assertJoinLinkTtlConfigured({ JOIN_LINK_TTL_HOURS: '0' })).toThrow(JoinLinkConfigError);
   });
 });
 

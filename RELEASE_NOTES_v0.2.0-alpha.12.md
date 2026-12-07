@@ -15,16 +15,15 @@ and a single use, and makes the audit pagination stable.
 
 ### 1. The participant import is one transaction
 
-Importing participants used to write the user, the role, the course participant, the access token
-and the attendance in separate statements. A failure in the middle left the database in a half
-imported state: a user without a role, a participant without a token, a token without an
-attendance.
+Importing participants used to write the users in one transaction and the course memberships and
+the access links in a second one. A failure between them left the database in a half imported
+state: users who existed without a role and without a membership, and participants without a join
+link.
 
 The import now runs inside **one** `prisma.$transaction`:
 
-- The user, the `user_roles` row, the `course_participants` row, the `course_access_tokens` row and
-  the `course_attendance` row are written together. Either the whole import is committed, or
-  nothing is.
+- The user, the `user_roles` row, the `course_participants` row and the `course_access_tokens` row
+  are written together. Either the whole import is committed, or nothing is.
 - The writes that can legitimately repeat (`user_roles`, `course_participants`) use
   `createMany({ skipDuplicates: true })`, because a unique violation inside a PostgreSQL
   transaction aborts the whole transaction — the duplicates are therefore skipped instead of
@@ -46,8 +45,8 @@ for the same course, and two concurrent requests could both insert.
   breaking a tie by the smallest id) and then creates the unique index. The index is created
   without `IF NOT EXISTS`, so the migration fails loudly if the expected state is missing.
 - The attendance write path (`lib/attendance.ts`) is now atomic and tolerates the duplicate error
-  (`P2002`): the second request for the same participant is reported as "already attended"
-  instead of crashing the request.
+  (`P2002`): the duplicate is treated as "already recorded" — the call returns without a second
+  row instead of crashing the request.
 
 ### 3. The join link expires and can be used only once
 
@@ -55,7 +54,9 @@ A join link was valid forever and could be used again and again. It now behaves 
 
 - Every issued token gets an `expires_at`, derived from the TTL in `JOIN_LINK_TTL_HOURS`
   (default `72`, allowed range `1`–`720`). An invalid value is a configuration error
-  (`JoinLinkConfigError`) — the application does **not** silently fall back to another value.
+  (`JoinLinkConfigError`) — the application does **not** silently fall back to another value. The
+  production server validates the setting on boot, so a container with an unusable value refuses
+  to start (like the JWT secrets in stage 1) instead of failing on the first import.
 - The join endpoint consumes the token **atomically** (`used_at IS NULL AND expires_at > now`), so
   two parallel requests cannot both use the same link. An expired or already used token is
   answered with `410 Gone`.
@@ -91,7 +92,7 @@ never matched, and the join link was shown as "being created" forever.
 
 - `npm run build` — passes (`prisma generate` + `next build`).
 - `npm run typecheck` — passes (`tsc --noEmit`).
-- `npm test` — passes: **15 suites, 122 tests** (new: `lib/attendance.test.ts`,
+- `npm test` — passes: **15 suites, 124 tests** (new: `lib/attendance.test.ts`,
   `lib/join-token.test.ts`, `lib/prisma.test.ts`; extended: `lib/audit-list.test.ts`).
 - `bash -n deploy/install.sh` — passes (syntax check).
 

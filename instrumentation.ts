@@ -29,11 +29,13 @@ export async function register(): Promise<void> {
   // there is no fallback secret, so the deployment would be unable to authenticate
   // anybody. Failing here makes the misconfiguration obvious instead of silent.
   //
-  // Three settings are checked:
+  // Four settings are checked:
   // - the JWT signing secrets (they mint and validate every session),
   // - APP_ORIGIN (participant join links are built from it; deriving it from request
   //   headers would let a caller choose where the links point),
-  // - OTP_PEPPER (the pepper that makes a stored OTP hash unbrute-forceable).
+  // - OTP_PEPPER (the pepper that makes a stored OTP hash unbrute-forceable),
+  // - JOIN_LINK_TTL_HOURS (the lifetime of a participant join link; an unusable value would
+  //   break the first import instead of failing here).
   if (process.env.NODE_ENV === 'production') {
     const { assertJwtSecretsConfigured } = await import('./lib/jwt');
     assertJwtSecretsConfigured();
@@ -41,6 +43,8 @@ export async function register(): Promise<void> {
     assertAppOriginConfigured();
     const { assertOtpPepperConfigured } = await import('./lib/crypto');
     assertOtpPepperConfigured();
+    const { assertJoinLinkTtlConfigured } = await import('./lib/join-token');
+    assertJoinLinkTtlConfigured();
   }
 
   if (process.env.MAINTENANCE_ENABLED === 'false') return;
