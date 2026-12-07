@@ -1,5 +1,6 @@
 /**
- * Next.js instrumentation hook — starts the periodic data-retention housekeeping.
+ * Next.js instrumentation hook — validates the startup configuration and starts the periodic
+ * data-retention housekeeping.
  *
  * The project runs as one container (charter section 2), so there is no separate worker or cron
  * daemon: the same Node process that serves the app also runs the prune on a timer. `register()`
@@ -23,6 +24,15 @@ export async function register(): Promise<void> {
   // Only the Node server runtime can talk to PostgreSQL; skip the edge runtime and the build phase.
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
+
+  // A production server without usable JWT secrets must not start serving traffic:
+  // there is no fallback secret, so the deployment would be unable to authenticate
+  // anybody. Failing here makes the misconfiguration obvious instead of silent.
+  if (process.env.NODE_ENV === 'production') {
+    const { assertJwtSecretsConfigured } = await import('./lib/jwt');
+    assertJwtSecretsConfigured();
+  }
+
   if (process.env.MAINTENANCE_ENABLED === 'false') return;
 
   const globals = globalThis as MaintenanceGlobals;

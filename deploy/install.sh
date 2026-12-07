@@ -45,7 +45,7 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.9"
+DEFAULT_TAG="0.2.0-alpha.10"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
@@ -602,6 +602,21 @@ ensure_env() {
     fi
   done
   [[ "${missing}" == "0" ]] || die "fill the reported keys in ${ENV_FILE} and run the installer again"
+  # The application has no fallback signing secret and refuses to start with a
+  # weak one, so an unusable secret is reported here instead of failing later
+  # as a container that never becomes healthy.
+  weak=0
+  for key in JWT_ACCESS_SECRET JWT_REFRESH_SECRET; do
+    value="$(env_get "${key}")"
+    if [[ "${#value}" -lt 32 ]]; then
+      err "${key} in ${ENV_FILE} is shorter than 32 characters; the application would refuse to start"
+      weak=1
+    elif [[ "${value}" == *CHANGE_ME* ]]; then
+      err "${key} in ${ENV_FILE} still contains the sample placeholder; generate a real random secret"
+      weak=1
+    fi
+  done
+  [[ "${weak}" == "0" ]] || die "replace the reported secrets in ${ENV_FILE} and run the installer again"
   APP_PORT="$(env_get APP_PORT)"
   [[ -n "${APP_PORT}" ]] || { APP_PORT="8080"; env_set APP_PORT "${APP_PORT}"; }
   IMAGE_TAG="$(env_get IMAGE_TAG)"
