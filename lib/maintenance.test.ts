@@ -19,7 +19,14 @@ describe('runMaintenance', () => {
       fakePrune.mockResolvedValueOnce({ otpCodes: 3, refreshTokens: 1, examAttempts: 2 });
       const run = await runMaintenance('manual', fakePrune);
       expect(run).not.toBeNull();
-      expect(run!.pruned).toEqual({ otpCodes: 3, refreshTokens: 1, examAttempts: 2, total: 6 });
+      expect(run!.pruned).toEqual({
+        otpCodes: 3,
+        refreshTokens: 1,
+        examAttempts: 2,
+        total: 6,
+        dryRun: false,
+        examAttemptsDisabled: false,
+      });
       expect(logs).toHaveLength(1);
       expect(logs[0]).toContain('[maintenance] manual prune removed');
       expect(logs[0]).toContain('3 expired OTP code(s)');
@@ -40,6 +47,41 @@ describe('runMaintenance', () => {
       expect(run!.pruned.total).toBe(0);
       expect(logs).toHaveLength(1);
       expect(logs[0]).toContain('nothing to reclaim');
+    } finally {
+      console.log = originalLog;
+    }
+  });
+
+  it('marks a dry run and says that nothing was deleted', async () => {
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (...parts: unknown[]) => logs.push(parts.map(String).join(' '));
+    try {
+      fakePrune.mockResolvedValueOnce({ otpCodes: 2, refreshTokens: 0, examAttempts: 0, dryRun: true });
+      const run = await runMaintenance('manual', fakePrune);
+      expect(run!.pruned.dryRun).toBe(true);
+      expect(logs[0]).toContain('would remove');
+      expect(logs[0]).toContain('dry run: nothing was deleted');
+    } finally {
+      console.log = originalLog;
+    }
+  });
+
+  it('reports that attempt pruning is disabled when no retention window is configured', async () => {
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (...parts: unknown[]) => logs.push(parts.map(String).join(' '));
+    try {
+      fakePrune.mockResolvedValueOnce({
+        otpCodes: 0,
+        refreshTokens: 0,
+        examAttempts: 0,
+        dryRun: false,
+        examAttemptsDisabled: true,
+      });
+      const run = await runMaintenance('scheduled', fakePrune);
+      expect(run!.pruned.examAttemptsDisabled).toBe(true);
+      expect(logs[0]).toContain('exam attempt pruning is disabled');
     } finally {
       console.log = originalLog;
     }

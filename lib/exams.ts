@@ -9,6 +9,7 @@
  * Permission checks live in app/api/.../route.ts via authorize(...) (charter section 2).
  */
 
+import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import {
   type ExamQuestionType,
@@ -17,6 +18,12 @@ import {
   scoreExam,
   shuffleIndices,
 } from './exam';
+
+/**
+ * Version of the attempt snapshot stored in `ExamAttempt.snapshotOrder`.
+ * Version 2 stores stable question ids; version 1 (the legacy format) stored positional indexes.
+ */
+export const SNAPSHOT_VERSION = 2;
 
 export interface ExamQuestionOptionView {
   id: number;
@@ -29,6 +36,8 @@ export interface ExamQuestionView {
   prompt: string;
   type: string;
   score: number;
+  /** Set when the question was archived (soft-deleted); archived questions leave new attempts. */
+  archivedAt: string | null;
   /** Grading fields are only exposed to the examiner, never to a participant taking the exam. */
   reference: string | null;
   explanation: string | null;
@@ -46,7 +55,10 @@ export interface ExamView {
   attemptLimit: number;
   timeLimitSeconds: number;
   shuffleQuestions: boolean;
+  /** Questions that take part in new attempts. */
   questions: ExamQuestionView[];
+  /** Questions that were archived (soft-deleted); kept for the attempts that already saw them. */
+  archivedQuestions: ExamQuestionView[];
   attempts: { total: number; graded: number; latestAwarded: number | null };
 }
 
@@ -61,6 +73,8 @@ export interface ExamAttemptView {
   /** Set only after the attempt is submitted and graded. */
   awarded: number | null;
   percentage: number | null;
+  /** True when the answers arrived after the time limit; the score is still the real one. */
+  timedOut: boolean;
   questions: ExamQuestionView[];
   answers: Record<number, SubmittedAnswer>;
 }
@@ -85,6 +99,7 @@ function questionView(
     score: number;
     reference: string | null;
     explanation: string | null;
+    archivedAt?: Date | null;
     options: Array<{ id: number; label: string; isCorrect: boolean }>;
   },
   includeAnswers: boolean,
@@ -95,10 +110,63 @@ function questionView(
     prompt: question.prompt,
     type: question.type,
     score: question.score,
+    archivedAt: question.archivedAt ? question.archivedAt.toISOString() : null,
     reference: includeAnswers ? question.reference : null,
     explanation: includeAnswers ? question.explanation : null,
     options: question.options.map((option) => ({ id: option.id, label: option.label })),
   };
+}
+
+/**
+ * Snapshot of the questions an attempt saw, stored in `ExamAttempt.snapshotOrder`.
+ *
+ * Version 2 (current): `{ "version": 2, "questionIds": [12, 9, 15] }` — stable question ids, so
+ * adding or archiving a question can never shift the order an attempt was shown.
+ * Version 1 (legacy, attempts created before this format): `[0, 1, 2]` — positional indexes into
+ * the question list. Questions are never hard-deleted, so those positions still resolve to the
+ * same questions; a resumed legacy attempt is migrated to version 2.
+ */
+export type AttemptSnapshot =
+  | { version: typeof SNAPSHOT_VERSION; questionIds: number[] }
+  | { version: 1; indexes: number[] };
+
+/** Parse a stored snapshot; returns null when the value is empty or unknown. */
+export function parseAttemptSnapshot(raw: unknown): AttemptSnapshot | null {
+  if (Array.isArray(raw)) {
+    const indexes = raw.filter((value): value is number => typeof value === 'number');
+    return indexes.length > 0 ? { version: 1, indexes } : null;
+  }
+  if (raw && typeof raw === 'object') {
+    const value = raw as { version?: unknown; questionIds?: unknown };
+    if (value.version === SNAPSHOT_VERSION && Array.isArray(value.questionIds)) {
+      const questionIds = value.questionIds.filter((item): item is number => typeof item === 'number');
+      return questionIds.length > 0 ? { version: SNAPSHOT_VERSION, questionIds } : null;
+    }
+  }
+  return null;
+}
+
+/** The JSON value written to `snapshotOrder` for a new snapshot. */
+export function snapshotValue(questionIds: number[]): Prisma.InputJsonValue {
+  return { version: SNAPSHOT_VERSION, questionIds };
+}
+
+/**
+ * Resolve a stored snapshot against the exam's questions.
+ *
+ * `ordered` must contain every question of the exam (active and archived) in display order, so a
+ * legacy index-based snapshot keeps pointing at the same questions after archiving.
+ */
+export function resolveSnapshotQuestions<T extends { id: number }>(raw: unknown, ordered: T[]): T[] {
+  const snapshot = parseAttemptSnapshot(raw);
+  if (!snapshot) return [];
+  if (snapshot.version === SNAPSHOT_VERSION) {
+    const byId = new Map(ordered.map((question) => [question.id, question]));
+    return snapshot.questionIds
+      .map((id) => byId.get(id))
+      .filter((question): question is T => Boolean(question));
+  }
+  return snapshot.indexes.map((index) => ordered[index]).filter((question): question is T => Boolean(question));
 }
 
 /** Load the exam for a course with everything the examiner UI needs. */
@@ -118,6 +186,8 @@ export async function getExamView(courseId: number): Promise<ExamView | null> {
 
   const graded = exam.attempts.filter((attempt) => attempt.status === 'graded');
   const latestAwarded = graded.length > 0 ? graded[0].awarded : null;
+  const active = exam.questions.filter((question) => !question.archivedAt);
+  const archived = exam.questions.filter((question) => question.archivedAt);
 
   return {
     id: exam.id,
@@ -130,7 +200,8 @@ export async function getExamView(courseId: number): Promise<ExamView | null> {
     attemptLimit: exam.attemptLimit,
     timeLimitSeconds: exam.timeLimitSeconds,
     shuffleQuestions: exam.shuffleQuestions,
-    questions: exam.questions.map((question) => questionView(question, true)),
+    questions: active.map((question) => questionView(question, true)),
+    archivedQuestions: archived.map((question) => questionView(question, true)),
     attempts: { total: exam.attempts.length, graded: graded.length, latestAwarded },
   };
 }
@@ -169,7 +240,7 @@ export async function listOpenExamsForUser(userId: number): Promise<ParticipantE
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     include: {
       course: { select: { id: true, title: true } },
-      _count: { select: { questions: true } },
+      _count: { select: { questions: { where: { archivedAt: null } } } },
       attempts: {
         where: { userId },
         orderBy: [{ attemptNumber: 'desc' }],
@@ -245,7 +316,9 @@ export async function startAttempt(input: {
   });
   if (!exam) return { error: 'آزمون یافت نشد', status: 404 };
   if (exam.status !== 'open') return { error: 'این آزمون در حال حاضر باز نیست', status: 409 };
-  if (exam.questions.length === 0) return { error: 'این آزمون هنوز سؤالی ندارد', status: 409 };
+  // Archived questions never take part in a new attempt; only the active ones are shown.
+  const activeQuestions = exam.questions.filter((question) => !question.archivedAt);
+  if (activeQuestions.length === 0) return { error: 'این آزمون هنوز سؤالی ندارد', status: 409 };
 
   const previous = await prisma.examAttempt.findMany({
     where: { examId: exam.id, userId: input.userId },
@@ -257,44 +330,44 @@ export async function startAttempt(input: {
   }
 
   const preferredOrder = exam.shuffleQuestions
-    ? shuffleIndices(randomSeed(), exam.questions.length)
-    : Array.from({ length: exam.questions.length }, (_, index) => index);
+    ? shuffleIndices(randomSeed(), activeQuestions.length)
+    : Array.from({ length: activeQuestions.length }, (_, index) => index);
 
   const resume = previous.find((attempt) => attempt.status === 'in_progress');
   let attemptId: number;
   let startedAt: Date;
   let attemptNumber: number;
-  let order: number[];
+  let ordered: typeof exam.questions;
   if (resume) {
-    // Resume keeps the order the participant already saw; shuffling again would move the questions
-    // between page loads and could make a partially spoken attempt inconsistent.
-    const resumed = (Array.isArray(resume.snapshotOrder) && resume.snapshotOrder.length > 0)
-      ? (resume.snapshotOrder as number[])
-      : preferredOrder;
+    // Resume keeps the questions the participant already saw; shuffling again would move the
+    // questions between page loads and could make a partially answered attempt inconsistent.
+    const resumed = resolveSnapshotQuestions(resume.snapshotOrder, exam.questions);
+    const questions = resumed.length > 0 ? resumed : preferredOrder.map((index) => activeQuestions[index]);
     await prisma.examAttempt.update({
       where: { id: resume.id },
-      data: { snapshotOrder: resumed, updatedAt: new Date() },
+      // A legacy index-based snapshot is migrated to the stable id format on resume.
+      data: { snapshotOrder: snapshotValue(questions.map((question) => question.id)), updatedAt: new Date() },
     });
     attemptId = resume.id;
     startedAt = resume.startedAt;
     attemptNumber = resume.attemptNumber;
-    order = resumed;
+    ordered = questions;
   } else {
+    const questions = preferredOrder.map((index) => activeQuestions[index]);
     const created = await prisma.examAttempt.create({
       data: {
         examId: exam.id,
         userId: input.userId,
         attemptNumber: usedAttempts + 1,
-        snapshotOrder: preferredOrder,
+        snapshotOrder: snapshotValue(questions.map((question) => question.id)),
       },
     });
     attemptId = created.id;
     startedAt = created.startedAt;
     attemptNumber = usedAttempts + 1;
-    order = preferredOrder;
+    ordered = questions;
   }
   const stored = await prisma.examAttemptAnswer.findMany({ where: { attemptId } });
-  const ordered = order.map((index) => exam.questions[index]).filter(Boolean);
   const answerMap = new Map<number, SubmittedAnswer>();
   for (const row of stored) answerMap.set(row.questionId, toSubmittedAnswer(row.answer));
 
@@ -307,6 +380,7 @@ export async function startAttempt(input: {
     total: ordered.reduce((sum, question) => sum + question.score, 0),
     awarded: null,
     percentage: null,
+    timedOut: false,
     questions: ordered.map((question) => questionView(question, false)),
     answers: Object.fromEntries(answerMap),
   };
@@ -352,17 +426,13 @@ export async function submitAttempt(input: {
   // period (60s) absorbs client/network latency so an on-time submit that arrives a few seconds
   // late is not unfairly rejected.
   const deadline = attempt.startedAt.getTime() + attempt.exam.durationSeconds * 1000 + 60_000;
-  if (Date.now() > deadline) {
-    await prisma.examAttempt.update({
-      where: { id: attempt.id },
-      data: { status: 'graded', total: attempt.exam.maximumScore, awarded: 0, submittedAt: new Date(), finishedAt: new Date(), updatedAt: new Date() },
-    });
-    return { error: 'زمان آزمون به پایان رسیده است', status: 403 };
-  }
+  // A submission that arrives after the deadline is graded on the answers it carries; the timeout
+  // is recorded as metadata instead of replacing the score with zero.
+  const timedOut = Date.now() > deadline;
 
-  // Only questions in this attempt's snapshot are accepted.
-  const order = ((attempt.snapshotOrder as number[]) ?? []);
-  const snapshotQuestions = order.map((index) => attempt.exam.questions[index]).filter(Boolean);
+  // Only questions in this attempt's snapshot are accepted. The snapshot is resolved by stable
+  // question id, so archiving a question can never change what an attempt is graded against.
+  const snapshotQuestions = resolveSnapshotQuestions(attempt.snapshotOrder, attempt.exam.questions);
   const visibleIds = new Set(snapshotQuestions.map((question) => question.id));
   // Persist every submitted answer in a single transaction (one round-trip per answer, but atomic
   // and without the per-call overhead of N separate Prisma invocations).
@@ -401,6 +471,7 @@ export async function submitAttempt(input: {
         total,
         awarded,
         status: 'graded',
+        timedOut,
         submittedAt: new Date(),
         finishedAt: new Date(),
         updatedAt: new Date(),
@@ -419,6 +490,7 @@ export async function submitAttempt(input: {
     total,
     awarded,
     percentage,
+    timedOut,
     questions: views.map((question) => questionView(question, false)),
     answers: answersById(stored, views.map((question) => questionView(question, false))),
   };

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { normalizePhone, isValidIranMobile } from '@/lib/shared';
 import { prisma } from '@/lib/prisma';
-import { hashOtp } from '@/lib/crypto';
+import { verifyOtpHash } from '@/lib/crypto';
 import { issueTokens } from '@/lib/auth';
 import { logAudit } from '@/lib/audit';
 import { requestMeta } from '@/lib/http';
@@ -31,7 +31,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'تعداد تلاش بیش از حد؛ کد جدید درخواست دهید' }, { status: 400 });
   }
 
-  if (hashOtp(code) !== otp.codeHash) {
+  if (!verifyOtpHash(code, otp.codeHash)) {
     await prisma.otpCode.update({ where: { id: otp.id }, data: { attempts: { increment: 1 } } });
     await logAudit({
       action: 'otp_failed',

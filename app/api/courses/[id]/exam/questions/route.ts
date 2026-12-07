@@ -12,26 +12,10 @@ async function examOfCourse(courseId: number) {
 }
 
 /**
- * Renumber the remaining questions of an exam into a gapless 0..n-1 order after a delete, so the
- * `@@unique([examId, position])` constraint can never be violated by the next added question
- * (the create path uses `count` as the next position). Updates run in ascending order so each
- * target position is already free. The writes are batched into one transaction so renumbering an
- * n-question exam costs one round-trip instead of n.
+ * Questions are never hard-deleted: a deleted question is archived (`archivedAt`) so the attempts
+ * that already saw it keep their answers and their snapshot stays valid. The positions of the
+ * remaining questions are left untouched, so an attempt is never scored against a different order.
  */
-async function renumberQuestions(examId: number) {
-  const remaining = await prisma.examQuestion.findMany({
-    where: { examId },
-    orderBy: [{ position: 'asc' }, { id: 'asc' }],
-    select: { id: true, position: true },
-  });
-  const moves = remaining
-    .map((question, index) => ({ id: question.id, position: index }))
-    .filter((move, index) => remaining[index].position !== index);
-  if (moves.length === 0) return;
-  await prisma.$transaction(
-    moves.map((move) => prisma.examQuestion.update({ where: { id: move.id }, data: { position: move.position } })),
-  );
-}
 
 /** POST /api/courses/[id]/exam/questions — add a question to the course exam (exams.manage) */
 export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -48,11 +32,16 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   const parsed = parseBody(examQuestionSchema, await request.json().catch(() => null));
   if (!parsed.ok) return errorResponse(parsed.message);
 
-  const count = await prisma.examQuestion.count({ where: { examId: exam.id } });
+  // The next position continues after the highest existing one (archived questions included), so a
+  // new question can never collide with the unique (examId, position) constraint.
+  const highest = await prisma.examQuestion.aggregate({
+    where: { examId: exam.id },
+    _max: { position: true },
+  });
   const created = await prisma.examQuestion.create({
     data: {
       examId: exam.id,
-      position: count,
+      position: (highest._max.position ?? -1) + 1,
       prompt: parsed.data.prompt,
       type: parsed.data.type,
       score: parsed.data.score,
@@ -92,7 +81,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
 
   const exam = await getExamView(courseId);
   if (!exam) return errorResponse('برای این دوره آزمونی ساخته نشده است', 404);
-  return NextResponse.json({ items: exam.questions });
+  return NextResponse.json({ items: exam.questions, archived: exam.archivedQuestions });
 }
 
 /** DELETE /api/courses/[id]/exam/questions?questionId=... — remove a question (exams.manage) */
@@ -113,16 +102,21 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
 
   const question = await prisma.examQuestion.findUnique({ where: { id: questionId } });
   if (!question || question.examId !== exam.id) return errorResponse('سؤال یافت نشد', 404);
+  if (question.archivedAt) return errorResponse('این سؤال قبلاً بایگانی شده است', 409);
 
-  await prisma.examQuestion.delete({ where: { id: questionId } });
-  await renumberQuestions(exam.id);
+  // Archive instead of delete: attempts that already saw the question keep their answers and their
+  // snapshot order, and the question no longer appears in new attempts.
+  await prisma.examQuestion.update({
+    where: { id: questionId },
+    data: { archivedAt: new Date(), updatedAt: new Date() },
+  });
 
   await logAudit({
     userId: guard.auth.sub,
-    action: 'delete_exam_question',
+    action: 'archive_exam_question',
     entity: 'exam',
     entityId: exam.id,
-    meta: { courseId, questionId },
+    meta: { courseId, questionId, archived: true },
     ...requestMeta(request),
   });
 

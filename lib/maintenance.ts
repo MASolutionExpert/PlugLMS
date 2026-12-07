@@ -9,6 +9,8 @@ export type PruneStep = () => Promise<{
   otpCodes: number;
   refreshTokens: number;
   examAttempts: number;
+  dryRun?: boolean;
+  examAttemptsDisabled?: boolean;
 }>;
 
 export interface MaintenanceRun {
@@ -20,6 +22,10 @@ export interface MaintenanceRun {
     refreshTokens: number;
     examAttempts: number;
     total: number;
+    /** True when the run only counted the rows and deleted nothing. */
+    dryRun: boolean;
+    /** True when attempt pruning was switched off (no retention window configured). */
+    examAttemptsDisabled: boolean;
   };
 }
 
@@ -30,17 +36,32 @@ export async function runMaintenance(
   try {
     const pruned = await prune();
     const total = pruned.otpCodes + pruned.refreshTokens + pruned.examAttempts;
+    const dryRun = pruned.dryRun === true;
+    const examAttemptsDisabled = pruned.examAttemptsDisabled === true;
+    const attemptsNote = examAttemptsDisabled
+      ? ' (exam attempt pruning is disabled: set EXAM_ATTEMPT_RETENTION_DAYS to enable it)'
+      : '';
     if (total > 0) {
       console.log(
-        `[maintenance] ${mode} prune removed ` +
+        `[maintenance] ${mode} prune ${dryRun ? 'would remove' : 'removed'} ` +
           `${pruned.otpCodes} expired OTP code(s), ` +
           `${pruned.refreshTokens} expired/revoked refresh token(s) and ` +
-          `${pruned.examAttempts} finished exam attempt(s)`,
+          `${pruned.examAttempts} finished exam attempt(s)` +
+          `${dryRun ? ' (dry run: nothing was deleted)' : ''}` +
+          `${attemptsNote}`,
       );
     } else {
-      console.log(`[maintenance] ${mode} prune: nothing to reclaim; retention windows unchanged`);
+      console.log(
+        `[maintenance] ${mode} prune: nothing to reclaim; retention windows unchanged` +
+          `${dryRun ? ' (dry run)' : ''}` +
+          `${attemptsNote}`,
+      );
     }
-    return { mode, wasAt: new Date().toISOString(), pruned: { ...pruned, total } };
+    return {
+      mode,
+      wasAt: new Date().toISOString(),
+      pruned: { ...pruned, total, dryRun, examAttemptsDisabled },
+    };
   } catch (error) {
     console.error('[maintenance] prune failed; will retry on the next scheduled run:', error);
     return null;

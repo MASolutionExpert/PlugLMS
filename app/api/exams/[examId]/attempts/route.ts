@@ -92,7 +92,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ exa
     action: 'submit_exam_attempt',
     entity: 'exam',
     entityId: examId,
-    meta: { attemptId: attempt.id, awarded: result.awarded, total: result.total },
+    meta: { attemptId: attempt.id, awarded: result.awarded, total: result.total, timedOut: result.timedOut },
     ...requestMeta(request),
   });
 

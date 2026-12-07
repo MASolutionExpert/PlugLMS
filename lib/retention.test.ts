@@ -7,8 +7,10 @@
 import {
   DEFAULT_EXAM_ATTEMPT_RETENTION_DAYS,
   UNKNOWN_ATTEMPT_CUTOFF,
+  examAttemptRetentionDays,
   expiredOtpPredicate,
   finishedAttemptPredicate,
+  isDryRun,
   revokeableRefreshTokenPredicate,
 } from './retention';
 
@@ -52,7 +54,43 @@ describe('finishedAttemptPredicate', () => {
 
   it('may also reclaim un-stamped finished attempts under the unknown-bound marker', () => {
     const predicate = finishedAttemptPredicate(UNKNOWN_ATTEMPT_CUTOFF);
-    expect((predicate as { OR: unknown[] }).OR).toHaveLength(2);
+    expect(predicate).toEqual({ OR: [{ status: { not: 'in_progress' }, finishedAt: null }] });
+  });
+});
+
+describe('examAttemptRetentionDays', () => {
+  it('keeps finished attempts when no retention window is configured', () => {
+    expect(examAttemptRetentionDays({})).toBeNull();
+    expect(examAttemptRetentionDays({ EXAM_ATTEMPT_RETENTION_DAYS: '  ' })).toBeNull();
+  });
+
+  it('reads a configured window in days', () => {
+    expect(examAttemptRetentionDays({ EXAM_ATTEMPT_RETENTION_DAYS: '30' })).toBe(30);
+  });
+
+  it('fails loudly on an invalid window instead of silently ignoring it', () => {
+    expect(() => examAttemptRetentionDays({ EXAM_ATTEMPT_RETENTION_DAYS: '0' })).toThrow();
+    expect(() => examAttemptRetentionDays({ EXAM_ATTEMPT_RETENTION_DAYS: '-1' })).toThrow();
+    expect(() => examAttemptRetentionDays({ EXAM_ATTEMPT_RETENTION_DAYS: '12.5' })).toThrow();
+    expect(() => examAttemptRetentionDays({ EXAM_ATTEMPT_RETENTION_DAYS: 'many' })).toThrow();
+  });
+});
+
+describe('isDryRun', () => {
+  it('is off by default', () => {
+    expect(isDryRun({})).toBe(false);
+    expect(isDryRun({ MAINTENANCE_DRY_RUN: 'false' })).toBe(false);
+    expect(isDryRun({ MAINTENANCE_DRY_RUN: '0' })).toBe(false);
+  });
+
+  it('is on for the explicit truthy values', () => {
+    expect(isDryRun({ MAINTENANCE_DRY_RUN: 'true' })).toBe(true);
+    expect(isDryRun({ MAINTENANCE_DRY_RUN: 'TRUE' })).toBe(true);
+    expect(isDryRun({ MAINTENANCE_DRY_RUN: '1' })).toBe(true);
+  });
+
+  it('fails loudly on an unusable value', () => {
+    expect(() => isDryRun({ MAINTENANCE_DRY_RUN: 'maybe' })).toThrow();
   });
 });
 

@@ -25,12 +25,22 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
 
-  // A production server without usable JWT secrets must not start serving traffic:
+  // A production server without usable secrets must not start serving traffic:
   // there is no fallback secret, so the deployment would be unable to authenticate
   // anybody. Failing here makes the misconfiguration obvious instead of silent.
+  //
+  // Three settings are checked:
+  // - the JWT signing secrets (they mint and validate every session),
+  // - APP_ORIGIN (participant join links are built from it; deriving it from request
+  //   headers would let a caller choose where the links point),
+  // - OTP_PEPPER (the pepper that makes a stored OTP hash unbrute-forceable).
   if (process.env.NODE_ENV === 'production') {
     const { assertJwtSecretsConfigured } = await import('./lib/jwt');
     assertJwtSecretsConfigured();
+    const { assertAppOriginConfigured } = await import('./lib/http');
+    assertAppOriginConfigured();
+    const { assertOtpPepperConfigured } = await import('./lib/crypto');
+    assertOtpPepperConfigured();
   }
 
   if (process.env.MAINTENANCE_ENABLED === 'false') return;

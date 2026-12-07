@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Alert,
@@ -62,6 +62,8 @@ interface AttemptView {
   total: number;
   awarded: number | null;
   percentage: number | null;
+  /** True when the answers arrived after the time limit; the score is still the real one. */
+  timedOut: boolean;
   questions: ParticipantQuestion[];
   answers: Record<number, { selected?: number[]; text?: string }>;
 }
@@ -107,6 +109,8 @@ export default function ParticipantExamPanel() {
   const [submitting, setSubmitting] = useState(false);
   const [drafts, setDrafts] = useState<Record<number, DraftAnswer>>({});
   const [confirmSubmit, setConfirmSubmit] = useState(false);
+  /** Guards the automatic submission that fires when the countdown reaches zero. */
+  const autoSubmittedRef = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -154,6 +158,7 @@ export default function ParticipantExamPanel() {
 
   const hydrate = (view: AttemptView) => {
     setAttempt(view);
+    autoSubmittedRef.current = false;
     const initial: Record<number, DraftAnswer> = {};
     for (const question of view.questions) {
       const saved = view.answers[question.id] ?? {};
@@ -169,7 +174,7 @@ export default function ParticipantExamPanel() {
     }));
   };
 
-  const submit = async () => {
+  const submit = useCallback(async (options: { automatic?: boolean } = {}) => {
     if (!attempt || !activeExam) return;
     setSubmitting(true);
     try {
@@ -184,14 +189,30 @@ export default function ParticipantExamPanel() {
       });
       setAttempt(data.item);
       setConfirmSubmit(false);
-      message.success(`آزمون تصحیح شد؛ امتیاز شما ${data.item.awarded} از ${data.item.total}`);
+      message.success(
+        data.item.timedOut
+          ? `زمان آزمون به پایان رسید؛ پاسخ‌های ارسالی شما تصحیح شد؛ امتیاز شما ${data.item.awarded} از ${data.item.total}`
+          : `آزمون تصحیح شد؛ امتیاز شما ${data.item.awarded} از ${data.item.total}`,
+      );
       void load();
     } catch (error) {
       message.error(apiErrorMessage(error, 'ارسال پاسخ‌ها ناموفق بود'));
+      if (options.automatic) autoSubmittedRef.current = false;
     } finally {
       setSubmitting(false);
     }
-  };
+  }, [attempt, activeExam, drafts, load]);
+
+  // When the countdown reaches zero the current answers are submitted automatically, so the score
+  // the participant had earned is graded instead of the attempt staying unfinished. A failed
+  // automatic submission is retried by the participant with the regular send button.
+  useEffect(() => {
+    if (remainingSec !== 0) return;
+    if (!attempt || attempt.status !== 'in_progress') return;
+    if (autoSubmittedRef.current) return;
+    autoSubmittedRef.current = true;
+    void submit({ automatic: true });
+  }, [remainingSec, attempt, submit]);
 
   const closeAttempt = () => {
     setAttempt(null);
@@ -313,6 +334,14 @@ export default function ParticipantExamPanel() {
               </Text>
             </Space>
           </Space>
+          {examResult.timedOut && (
+            <Alert
+              type="warning"
+              showIcon
+              message="زمان آزمون شما به پایان رسیده بود"
+              description="پاسخ‌هایی که تا پایان زمان ثبت شده بودند تصحیح شدند و امتیاز بالا بر اساس همان پاسخ‌هاست؛ وضعیت اتمام زمان برای استاد ثبت شده است."
+            />
+          )}
           <Alert type="info" showIcon message="در آزمون‌های آینده، تلاش‌های مجاز شما در جدول بالا نمایش داده می‌شود." />
           <Button onClick={closeAttempt}>بازگشت به فهرست آزمون‌ها</Button>
         </Space>
@@ -351,7 +380,7 @@ export default function ParticipantExamPanel() {
         <Modal
           title="ارسال نهایی"
           open={confirmSubmit}
-          onOk={submit}
+          onOk={() => void submit()}
           onCancel={() => setConfirmSubmit(false)}
           okText="ارسال"
           cancelText="بازگشت"
@@ -395,8 +424,8 @@ export default function ParticipantExamPanel() {
             از لحظه شروع، زمان شما شروع می‌شود.
           </Text>
           <Text type="secondary">
-            ترتیب سؤال‌ها ممکن است تصادفی باشد. در صورت بسته‌شدن صفحه، می‌توانید تلاش را ادامه دهید؛ اگر پیش از پایان زمان آزمون را ارسال نکنید،
-            امتیاز صفر ثبت می‌شود.
+            ترتیب سؤال‌ها ممکن است تصادفی باشد. در صورت بسته‌شدن صفحه، می‌توانید تلاش را ادامه دهید؛ با رسیدن زمان به صفر،
+            پاسخ‌های ثبت‌شده به‌صورت خودکار ارسال و تصحیح می‌شوند و وضعیت اتمام زمان برای استاد ثبت می‌شود.
           </Text>
         </Space>
       </Modal>

@@ -45,11 +45,11 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.10"
+DEFAULT_TAG="0.2.0-alpha.11"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.4.0"
+INSTALLER_VERSION="1.5.0"
 # The database is a host package, not a container: the application connects to
 # it over the loopback interface, so no database image is ever pulled.
 DB_HOST="127.0.0.1"
@@ -520,6 +520,8 @@ write_fresh_env() {
     printf '# Edit values here; re-running the installer keeps this file intact.\n\n'
     printf 'NODE_ENV=production\n'
     printf 'APP_PORT=%s\n' "${app_port}"
+    # Public base URL of the deployment. Required in production: the application
+    # refuses to start without it. The installer fills it in below.
     printf 'APP_ORIGIN=\n\n'
     printf '# PostgreSQL\n'
     printf 'POSTGRES_USER=pluglms\n'
@@ -529,7 +531,9 @@ write_fresh_env() {
     printf '# JWT and settings encryption\n'
     printf 'JWT_ACCESS_SECRET=%s\n' "$(rand_secret)"
     printf 'JWT_REFRESH_SECRET=%s\n' "$(rand_secret)"
-    printf 'SETTINGS_ENCRYPTION_KEY=%s\n\n' "${enc_key}"
+    printf 'SETTINGS_ENCRYPTION_KEY=%s\n' "${enc_key}"
+    # Pepper mixed into the OTP hash (HMAC-SHA-256).
+    printf 'OTP_PEPPER=%s\n\n' "$(rand_secret)"
     printf '# Initial super-admin (consumed by the first seed run only)\n'
     printf 'SUPER_ADMIN_USERNAME=superadmin\n'
     printf 'SUPER_ADMIN_PASSWORD=%s\n' "${admin_pass}"
@@ -544,7 +548,10 @@ write_fresh_env() {
     printf 'PLUGNMEET_API_SECRET=\n\n'
     printf '# Housekeeping\n'
     printf 'MAINTENANCE_INTERVAL_HOURS=6\n'
-    printf 'MAINTENANCE_ENABLED=true\n\n'
+    printf 'MAINTENANCE_ENABLED=true\n'
+    # Empty keeps every finished exam attempt forever (the owner decides).
+    printf 'EXAM_ATTEMPT_RETENTION_DAYS=\n'
+    printf 'MAINTENANCE_DRY_RUN=false\n\n'
     printf '# Container image\n'
     printf 'IMAGE_TAG=%s\n' "${tag}"
     printf 'GHCR_OWNER=%s\n' "${DEFAULT_GHCR_OWNER}"
@@ -554,9 +561,54 @@ write_fresh_env() {
   ok "created ${ENV_FILE} with random secrets"
 }
 
+# Best-effort IPv4 address of the host, used to pre-fill APP_ORIGIN.
+detect_host_ip() {
+  local ip=""
+  if have hostname; then
+    ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+  fi
+  if [[ -z "${ip}" ]] && have ip; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | head -n 1 || true)"
+  fi
+  printf '%s' "${ip}"
+}
+
+# Default public origin of this host: http://<host-ip>:<port>. It is only a
+# starting value: the application reads APP_ORIGIN, never the request headers.
+detect_default_origin() {
+  local port="${1:-8080}" ip
+  ip="$(detect_host_ip)"
+  [[ -n "${ip}" ]] || return 0
+  printf 'http://%s:%s' "${ip}" "${port}"
+}
+
+# The application refuses to start in production without an OTP pepper and a
+# public origin. An .env written by an older installer has no pepper yet, so one
+# is generated here; a missing origin is filled with the detected host address
+# and reported loudly, because the application itself never guesses it.
+ensure_runtime_config() {
+  local pepper origin detected port
+  pepper="$(env_get OTP_PEPPER)"
+  if [[ -z "${pepper}" || "${pepper}" == *CHANGE_ME* ]]; then
+    env_set OTP_PEPPER "$(rand_secret)"
+    note "OTP_PEPPER was missing in ${ENV_FILE}; a random pepper was generated (pending OTP codes stop working)"
+  fi
+  origin="$(env_get APP_ORIGIN)"
+  if [[ -z "${origin}" ]]; then
+    port="${APP_PORT:-}"
+    [[ -n "${port}" ]] || port="$(env_get APP_PORT)"
+    detected="$(detect_default_origin "${port:-8080}")"
+    if [[ -z "${detected}" ]]; then
+      die "APP_ORIGIN is not set in ${ENV_FILE} and the host address could not be detected; set APP_ORIGIN to the public base URL (for example https://lms.example.com) and run the installer again"
+    fi
+    env_set APP_ORIGIN "${detected}"
+    note "APP_ORIGIN was empty; it is now ${detected}. Set the public domain in ${ENV_FILE} if the app is reached under another name."
+  fi
+}
+
 ensure_env() {
   step "Preparing the environment"
-  local first_run=0
+  local first_run=0 app_origin otp_pepper origin_default
   if [[ -f "${ENV_FILE}" ]]; then
     ok "keeping the existing ${ENV_FILE}"
     chmod 600 "${ENV_FILE}" 2>/dev/null || true
@@ -578,7 +630,15 @@ ensure_env() {
     local ans admin_pass confirm_run
     prompt ans "Application port" "$(env_get APP_PORT)"
     env_set APP_PORT "${ans}"
-    prompt ans "Public base URL (APP_ORIGIN, blank to derive from the request)" "$(env_get APP_ORIGIN)"
+    # The public origin is mandatory in production. The detected host address is
+    # only the default; the operator can type the real domain instead.
+    if [[ -z "$(env_get APP_ORIGIN)" ]]; then
+      origin_default="$(detect_default_origin "$(env_get APP_PORT)")"
+      if [[ -n "${origin_default}" ]]; then
+        env_set APP_ORIGIN "${origin_default}"
+      fi
+    fi
+    prompt ans "Public base URL (APP_ORIGIN — required, e.g. https://lms.example.com)" "$(env_get APP_ORIGIN)"
     env_set APP_ORIGIN "${ans}"
     prompt ans "Super-admin username" "$(env_get SUPER_ADMIN_USERNAME)"
     env_set SUPER_ADMIN_USERNAME "${ans}"
@@ -594,8 +654,11 @@ ensure_env() {
     fi
     [[ "${confirm_run}" == "1" ]] || die "installation cancelled by the operator"
   fi
+  # The application refuses to start in production without an OTP pepper and a
+  # public origin, so both are prepared before the stack is started.
+  ensure_runtime_config
   missing=0
-  for key in DATABASE_URL JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY SUPER_ADMIN_PASSWORD; do
+  for key in DATABASE_URL JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER APP_ORIGIN SUPER_ADMIN_PASSWORD; do
     if [[ -z "$(env_get "${key}")" ]]; then
       err "missing or empty in ${ENV_FILE}: ${key}"
       missing=1
@@ -616,6 +679,19 @@ ensure_env() {
       weak=1
     fi
   done
+  # APP_ORIGIN must be an absolute http(s) URL: the application refuses to start
+  # otherwise, and a wrong value silently breaks every participant link.
+  app_origin="$(env_get APP_ORIGIN)"
+  if [[ ! "${app_origin}" =~ ^https?://[^[:space:]/]+/?$ ]]; then
+    err "APP_ORIGIN in ${ENV_FILE} is not an absolute http(s) URL without a path (got '${app_origin}')"
+    weak=1
+  fi
+  # The pepper is mixed into every OTP hash, so a weak one defeats it.
+  otp_pepper="$(env_get OTP_PEPPER)"
+  if [[ "${#otp_pepper}" -lt 16 || "${otp_pepper}" == *CHANGE_ME* ]]; then
+    err "OTP_PEPPER in ${ENV_FILE} is missing, shorter than 16 characters or still the sample placeholder"
+    weak=1
+  fi
   [[ "${weak}" == "0" ]] || die "replace the reported secrets in ${ENV_FILE} and run the installer again"
   APP_PORT="$(env_get APP_PORT)"
   [[ -n "${APP_PORT}" ]] || { APP_PORT="8080"; env_set APP_PORT "${APP_PORT}"; }
@@ -1249,6 +1325,10 @@ do_update() {
   normalize_image_owner
   normalize_database_target
   APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
+  # An .env written by an older installer has no OTP pepper and maybe no public
+  # origin: both are prepared here, because the new image refuses to start
+  # without them.
+  ensure_runtime_config
   if confirm "Back up the database before updating?" "yes"; then
     do_backup || warn "backup failed; continuing with the update"
   fi
@@ -1327,6 +1407,9 @@ do_rollback() {
   fi
   env_set IMAGE_TAG "${target}"
   IMAGE_TAG="${target}"
+  # The compose file requires the origin and the pepper, even for an older image.
+  APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
+  ensure_runtime_config
   detect_compose || die "Docker Compose is required"
   normalize_database_target
   ensure_database || die "PostgreSQL could not be prepared on this host"
@@ -1346,7 +1429,7 @@ print_banner() {
   fi
   printf '\n'
   printf '%s%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
-  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.4.0}"
+  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.5.0}"
   printf '%s%s %s%s\n' "$C_BLUE" '  image tag' "$C_OFF" "${banner_tag:-<not installed>}"
   printf '%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
   printf '\n'

@@ -257,6 +257,9 @@ model ExamQuestion {
   score       Int
   reference   String? // short_text only: the exact correct sentence (case-insensitive match)
   explanation String?
+  // Soft delete: an archived question is hidden from the exam UI and from new attempts, but its
+  // row (and therefore the answers and scores of the attempts that already saw it) is kept.
+  archivedAt  DateTime? @map("archived_at")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -293,6 +296,9 @@ model ExamAttempt {
   snapshotOrder   Json      @default("[]") @map("snapshot_order")
   awarded         Int?
   total           Int?
+  // True when the attempt was submitted after its time limit: the answers are graded normally and
+  // the timeout is kept as metadata instead of replacing the score with zero.
+  timedOut        Boolean   @default(false) @map("timed_out")
   submittedAt     DateTime? @map("submitted_at")
   finishedAt      DateTime? @map("finished_at")
   startedAt       DateTime  @default(now()) @map("started_at")

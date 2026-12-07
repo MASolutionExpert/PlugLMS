@@ -9,10 +9,11 @@
 #
 #  Minimal `.env` values (normally written by deploy/install.sh):
 #     GHCR_OWNER=masolutionexpert
-#     IMAGE_TAG=0.2.0-alpha.10
+#     IMAGE_TAG=0.2.0-alpha.11
 #     APP_PORT=8080
+#     APP_ORIGIN=https://lms.example.com
 #     DATABASE_URL=postgresql://user:password@127.0.0.1:5432/pluglms?schema=public
-#     JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, SETTINGS_ENCRYPTION_KEY
+#     JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, SETTINGS_ENCRYPTION_KEY, OTP_PEPPER
 #     SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -23,7 +24,7 @@ services:
     # Single-container deploy: the Next.js app serves both the UI and the API.
     # Docker only accepts lowercase repository paths; deploy/install.sh
     # normalizes GHCR_OWNER in .env before the stack is started.
-    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.10}
+    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.11}
     build:
       context: .
       dockerfile: Dockerfile
@@ -40,11 +41,14 @@ services:
       # the port the application is reachable at from outside the host.
       PORT: ${APP_PORT:-8080}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env before starting the stack}
-      # Public base URL; participant join links are built from it.
-      APP_ORIGIN: ${APP_ORIGIN:-}
+      # Public base URL; participant join links are built from it. Mandatory in
+      # production: the application refuses to start without it.
+      APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN must be set in .env before starting the stack}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET must be set in .env before starting the stack}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set in .env before starting the stack}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?SETTINGS_ENCRYPTION_KEY must be set in .env before starting the stack}
+      # Pepper mixed into the OTP hash; the application refuses to start without it.
+      OTP_PEPPER: ${OTP_PEPPER:?OTP_PEPPER must be set in .env before starting the stack}
       SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME:-superadmin}
       SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
       SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE:-}
@@ -56,6 +60,10 @@ services:
       PLUGNMEET_API_SECRET: ${PLUGNMEET_API_SECRET:-}
       MAINTENANCE_INTERVAL_HOURS: ${MAINTENANCE_INTERVAL_HOURS:-6}
       MAINTENANCE_ENABLED: ${MAINTENANCE_ENABLED:-true}
+      # Empty (the default) keeps every finished exam attempt forever.
+      EXAM_ATTEMPT_RETENTION_DAYS: ${EXAM_ATTEMPT_RETENTION_DAYS:-}
+      # true makes the prune only count what it would delete, without deleting it.
+      MAINTENANCE_DRY_RUN: ${MAINTENANCE_DRY_RUN:-false}
     healthcheck:
       # The container is unhealthy only when the app answers anything other than
       # 200 or when the HTTP server itself cannot connect. The app answers 200

@@ -94,7 +94,7 @@ run or a provisioning script should use:
 ```bash
 sudo bash deploy/install.sh --yes                       # install/repair, no prompts
 sudo bash deploy/install.sh --upgrade                   # pull the tag and recreate
-sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.10
+sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.11
                                                         # upgrade to a specific tag
 sudo bash deploy/install.sh --status                    # what is running right now
 sudo bash deploy/install.sh --menu                      # open the menu explicitly
@@ -119,6 +119,28 @@ outside this host, that external server is used as it is and no local database i
 - App: `http://SERVER_IP:8080`
 - Health endpoint: `http://SERVER_IP:8080/api/health`
 - The super admin password is in `.env` (`SUPER_ADMIN_PASSWORD`) — change it after the first login.
+
+### Required runtime configuration
+
+Two values are mandatory in production — the application refuses to start without them instead of
+falling back to a guess:
+
+- `APP_ORIGIN` — the public base URL of the deployment (for example `https://lms.example.com`).
+  Every participant link is built from it, so it is never derived from a request header (a caller
+  could point it anywhere). The installer pre-fills it with the detected host address and asks for
+  the real domain; `.env.example` documents the format.
+- `OTP_PEPPER` — a random secret of at least 16 characters that is mixed into the OTP hash
+  (HMAC-SHA-256). Without it, a database dump makes every 6-digit code brute-forceable. The
+  installer generates one when the `.env` has none; rotating it invalidates the codes that are
+  still waiting to be verified.
+
+The container's housekeeping job (prune of expired OTP codes, expired/revoked refresh tokens and
+old finished exam attempts) is driven by two optional values:
+
+- `EXAM_ATTEMPT_RETENTION_DAYS` — how many days a **finished** exam attempt is kept. It is empty by
+  default, which keeps every attempt forever: the retention window is the owner's decision.
+- `MAINTENANCE_DRY_RUN` — set it to `true` to make the prune only count what it would delete,
+  without deleting anything. Run it once to inspect the effect, then set it back to `false`.
 
 ## Local development
 

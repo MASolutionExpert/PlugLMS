@@ -39,6 +39,8 @@ interface ExamQuestion {
   score: number;
   reference: string | null;
   explanation: string | null;
+  /** Set when the question was archived (soft-deleted); archived questions leave new attempts. */
+  archivedAt: string | null;
   options: ExamOption[];
 }
 
@@ -54,6 +56,7 @@ interface ExamView {
   timeLimitSeconds: number;
   shuffleQuestions: boolean;
   questions: ExamQuestion[];
+  archivedQuestions: ExamQuestion[];
   attempts: { total: number; graded: number; latestAwarded: number | null };
 }
 
@@ -196,9 +199,9 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
         { params: { questionId } },
       );
       setExam(data.item);
-      message.success('سؤال حذف شد');
+      message.success('سؤال بایگانی شد و از آزمون‌های جدید کنار گذاشته شد');
     } catch (error) {
-      message.error(apiErrorMessage(error, 'حذف سؤال ناموفق بود'));
+      message.error(apiErrorMessage(error, 'بایگانی سؤال ناموفق بود'));
     }
   };
 
@@ -220,6 +223,26 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
         <Button danger type="link" icon={<DeleteOutlined />} onClick={() => void removeQuestion(row.id)}>
           حذف
         </Button>
+      ),
+    },
+  ];
+
+  const archivedColumns = [
+    { title: '#', dataIndex: 'position', width: 56, render: (value: number) => value + 1 },
+    { title: 'متن سؤال', dataIndex: 'prompt' },
+    {
+      title: 'نوع',
+      dataIndex: 'type',
+      width: 120,
+      render: (type: string) => TYPE_LABEL[type as QuestionType] ?? type,
+    },
+    { title: 'امتیاز', dataIndex: 'score', width: 80 },
+    {
+      title: 'وضعیت',
+      key: 'archivedAt',
+      width: 140,
+      render: (_: unknown, row: ExamQuestion) => (
+        <Tag color="default">{row.archivedAt ? 'بایگانی‌شده' : '—'}</Tag>
       ),
     },
   ];
@@ -295,6 +318,7 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
             />
           </Descriptions.Item>
           <Descriptions.Item label="سؤال‌ها">{exam.questions.length} سؤال</Descriptions.Item>
+          <Descriptions.Item label="سؤال‌های بایگانی‌شده">{exam.archivedQuestions.length} سؤال</Descriptions.Item>
           <Descriptions.Item label="حداکثر امتیاز">{exam.maximumScore}</Descriptions.Item>
           <Descriptions.Item label="مدت آزمون">{Math.round(exam.durationSeconds / 60)} دقیقه</Descriptions.Item>
           <Descriptions.Item label="تعداد تلاش مجاز">{exam.attemptLimit}</Descriptions.Item>
@@ -307,6 +331,27 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
           <Alert type="info" showIcon message="هنوز سؤالی اضافه نشده است؛ با دکمه «سؤال جدید» شروع کنید." />
         ) : (
           <Table rowKey="id" columns={columns} dataSource={exam.questions} pagination={false} />
+        )}
+
+        {exam.archivedQuestions.length > 0 && (
+          <Card
+            size="small"
+            title="سؤال‌های بایگانی‌شده"
+            extra={<Tag>{exam.archivedQuestions.length} سؤال</Tag>}
+            styles={{ body: { paddingTop: 8 } }}
+          >
+            <Text type="secondary">
+              این سؤال‌ها در آزمون‌های جدید نمایش داده نمی‌شوند؛ تلاش‌های قبلی که آن‌ها را دیده‌اند دست‌نخورده باقی می‌مانند.
+            </Text>
+            <Table
+              rowKey="id"
+              size="small"
+              columns={archivedColumns}
+              dataSource={exam.archivedQuestions}
+              pagination={false}
+              style={{ marginTop: 12 }}
+            />
+          </Card>
         )}
       </Space>
 
