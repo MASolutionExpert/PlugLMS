@@ -1,0 +1,17 @@
+#!/bin/bash
+# Mock curl — test infrastructure for deploy/tests/run-installer-tests.sh.
+#
+# Returns the canned body in $MOCK_CURL_FILE when it is set, otherwise it
+# fails like an unreachable host (curl -f exit code 22).
+set -u
+
+if [[ -n "${MOCK_LOG:-}" ]]; then
+  printf 'curl %s\n' "$*" >> "${MOCK_LOG}"
+fi
+
+if [[ -n "${MOCK_CURL_FILE:-}" && -f "${MOCK_CURL_FILE}" ]]; then
+  cat "${MOCK_CURL_FILE}"
+  exit 0
+fi
+
+exit "${MOCK_CURL_EXIT:-22}"

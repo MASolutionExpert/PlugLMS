@@ -42,3 +42,79 @@ jobs:
         run: npm run build
       - name: Unit tests
         run: npm test
+
+  # The installer paths and the tools image are exercised against a temporary
+  # PostgreSQL: the image is built exactly as the release workflow builds it,
+  # then the migrations and the seed run inside the container.
+  installer-and-tools-image:
+    name: Installer harness + tools image (migrate + seed)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pluglms
+          POSTGRES_PASSWORD: pluglms
+          POSTGRES_DB: pluglms
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pluglms -d pluglms"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Throwaway values for the temporary CI database: it exists only for the
+      # duration of this job and is dropped with the runner.
+      DATABASE_URL: postgresql://pluglms:pluglms@localhost:5432/pluglms?schema=public
+      SETTINGS_ENCRYPTION_KEY: ci-only-settings-encryption-key
+      SUPER_ADMIN_USERNAME: superadmin
+      SUPER_ADMIN_PASSWORD: ci-only-super-admin-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # The installer paths are exercised with the mock-Docker harness: no
+      # Docker daemon and no PostgreSQL server are needed on the runner.
+      - name: Installer harness (mock Docker)
+        run: bash deploy/tests/run-installer-tests.sh
+      - name: Build the tools image
+        run: docker build --target tools --tag pluglms-tools:ci .
+      # The one-shot job of docker-compose.yml: migrations first, then the seed.
+      - name: Migrate and seed against the temporary PostgreSQL
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_URL \
+            -e SETTINGS_ENCRYPTION_KEY \
+            -e SUPER_ADMIN_USERNAME \
+            -e SUPER_ADMIN_PASSWORD \
+            pluglms-tools:ci
+      - name: The seed is idempotent
+        run: |
+          output="$(docker run --rm --network host \
+            -e DATABASE_URL \
+            -e SETTINGS_ENCRYPTION_KEY \
+            -e SUPER_ADMIN_USERNAME \
+            -e SUPER_ADMIN_PASSWORD \
+            pluglms-tools:ci node prisma/seed.js 2>&1)"
+          printf '%s\n' "${output}"
+          printf '%s' "${output}" | grep -q 'Super admin already exists'
+      - name: The super admin was seeded
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_URL \
+            pluglms-tools:ci node -e '
+          const { PrismaClient } = require("@prisma/client");
+          const { PrismaPg } = require("@prisma/adapter-pg");
+          const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
+          prisma.user.findFirst({ where: { roles: { some: { role: { name: "SUPER_ADMIN" } } } } })
+            .then((user) => {
+              if (!user) {
+                console.error("no super admin was seeded");
+                process.exit(1);
+              }
+              console.log("super admin seeded:", user.username);
+            })
+            .finally(() => prisma.$disconnect());
+          '

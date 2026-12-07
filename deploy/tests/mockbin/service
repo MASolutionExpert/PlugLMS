@@ -1,0 +1,5 @@
+#!/bin/bash
+# Mock service — test infrastructure for deploy/tests/run-installer-tests.sh.
+# The harness has no services to manage.
+set -u
+exit 0

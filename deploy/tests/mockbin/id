@@ -1,0 +1,12 @@
+#!/bin/bash
+# Mock id — test infrastructure for deploy/tests/run-installer-tests.sh.
+#
+# Reports the postgres user so the installer takes its "already postgres" path
+# instead of trying to switch users.
+set -u
+
+case "${1:-}" in
+  -un|-u) printf '%s\n' "postgres"; exit 0 ;;
+  postgres) exit 0 ;;
+  *) exit 0 ;;
+esac

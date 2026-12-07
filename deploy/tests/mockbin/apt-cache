@@ -1,0 +1,5 @@
+#!/bin/bash
+# Mock apt-cache — test infrastructure for deploy/tests/run-installer-tests.sh.
+# Reports no candidate packages so the installer falls back to its defaults.
+set -u
+exit 0

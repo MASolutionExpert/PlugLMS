@@ -85,8 +85,12 @@ RUN apk add --no-cache openssl
 
 # The Prisma CLI is a dev dependency, so the tools image keeps the full
 # dependency tree; it is a one-shot job container and never stays running.
+# The dependency tree comes from the builder stage: it is the one that ran
+# `prisma generate`, and the generated client (node_modules/.prisma/client) is
+# what the seed loads. The deps stage has no client yet, so the seed would
+# abort with "did not initialize yet".
 COPY package.json package-lock.json ./
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
 COPY --from=builder /app/scripts ./scripts

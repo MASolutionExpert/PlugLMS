@@ -95,7 +95,7 @@ run or a provisioning script should use:
 ```bash
 sudo bash deploy/install.sh --yes                       # install/repair, no prompts
 sudo bash deploy/install.sh --upgrade                   # pull the tag and recreate
-sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.14
+sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.15
                                                         # upgrade to a specific tag
 sudo bash deploy/install.sh --rotate-admin-password     # rotate the super-admin password
 sudo bash deploy/install.sh --status                    # what is running right now

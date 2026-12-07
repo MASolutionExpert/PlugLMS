@@ -51,7 +51,7 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.14"
+DEFAULT_TAG="0.2.0-alpha.15"
 # The repository the installer asks for the published releases. The image tag
 # of an update is derived from the latest published release; the pinned
 # DEFAULT_TAG is only the fallback when GitHub cannot be reached.
@@ -59,7 +59,7 @@ RELEASE_REPO="MASolutionExpert/PlugLMS"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.6.0"
+INSTALLER_VERSION="1.6.1"
 # The database is a host package, not a container: the application connects to
 # it over the loopback interface, so no database image is ever pulled.
 DB_HOST="127.0.0.1"
@@ -1193,8 +1193,19 @@ derive_release_tag() {
   if have jq; then
     tag="$(printf '%s' "${json}" | jq -r '[.[] | select(.draft == false)][0].tag_name // empty' 2>/dev/null || true)"
   else
-    tag="$(printf '%s' "${json}" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 \
-          | sed -e 's/.*"tag_name"[[:space:]]*:[[:space:]]*"//' -e 's/"$//' || true)"
+    # The fallback parses the same JSON without jq: the objects are split on
+    # their opening brace and only a published (not drafted) release is taken,
+    # exactly like the jq branch above.
+    tag="$(printf '%s' "${json}" | tr '{' '\n' | awk '
+      /"draft"[[:space:]]*:[[:space:]]*false/ {
+        if (match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+          value = substr($0, RSTART, RLENGTH)
+          sub(/^"tag_name"[[:space:]]*:[[:space:]]*"/, "", value)
+          sub(/"$/, "", value)
+          print value
+          exit
+        }
+      }' 2>/dev/null || true)"
   fi
   [[ -n "${tag}" ]] || return 1
   printf '%s' "${tag#v}"
@@ -1399,6 +1410,9 @@ do_rotate_password() {
   preflight
   [[ -f "${ENV_FILE}" ]] || die "no ${ENV_FILE} found; run the installer first"
   detect_compose || die "Docker Compose is required"
+  # The rotation runs the tools image of the deployed release: the tag comes
+  # from the .env, so the pinned release is not replaced by the default tag.
+  IMAGE_TAG="$(env_get IMAGE_TAG)"
   normalize_image_owner
   normalize_database_target
   ensure_container_database_url || die "the database URL for the containers could not be prepared"
@@ -1406,7 +1420,7 @@ do_rotate_password() {
   ensure_runtime_config
   ensure_database || die "PostgreSQL could not be prepared on this host"
   fetch_image || die "the configured image tag could not be pulled"
-  local new_pass generated=0 out_file payload
+  local new_pass="" generated=0 out_file payload
   if interactive; then
     prompt_password new_pass "New super-admin password (blank to generate one)"
   fi
@@ -1791,7 +1805,7 @@ print_banner() {
   fi
   printf '\n'
   printf '%s%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
-  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.6.0}"
+  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.6.1}"
   printf '%s%s %s%s\n' "$C_BLUE" '  image tag' "$C_OFF" "${banner_tag:-<not installed>}"
   printf '%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
   printf '\n'
@@ -1874,4 +1888,9 @@ main() {
   esac
 }
 
-main "$@"
+# The installation only starts when this file is executed. When the file is
+# sourced (the installer test harness in deploy/tests loads the functions to
+# exercise them one by one), the caller decides what to run.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi

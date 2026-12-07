@@ -1,0 +1,98 @@
+#!/bin/bash
+# Mock Docker CLI — test infrastructure for deploy/tests/run-installer-tests.sh.
+#
+# It records every call in $MOCK_LOG and answers with the values the test
+# sets, so the installer paths can be exercised without a Docker daemon.
+# It never touches the host: no container is created, no image is pulled.
+set -u
+
+if [[ -n "${MOCK_LOG:-}" ]]; then
+  printf 'docker %s\n' "$*" >> "${MOCK_LOG}"
+fi
+
+case "${1:-}" in
+  info)
+    exit 0
+    ;;
+  version)
+    printf '%s\n' "27.5.1"
+    exit 0
+    ;;
+  pull)
+    image="${2:-}"
+    if [[ -n "${MOCK_PULL_FAIL_MATCH:-}" && "${image}" == *"${MOCK_PULL_FAIL_MATCH}"* ]]; then
+      printf 'Error response from daemon: manifest unknown\n' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  network)
+    # docker network inspect <name> --format <go template>
+    format="${5:-}"
+    case "${format}" in
+      *Gateway*) printf '%s\n' "${MOCK_GATEWAY_IP:-172.17.0.1}" ;;
+      *Subnet*)  printf '%s\n' "${MOCK_BRIDGE_SUBNET:-172.17.0.0/16}" ;;
+      *) : ;;
+    esac
+    exit 0
+    ;;
+  compose)
+    shift
+    case "${1:-}" in
+      version)
+        printf '%s\n' "Docker Compose version v2.32.4"
+        exit 0
+        ;;
+      run)
+        shift
+        env_var=""
+        while [[ $# -gt 0 ]]; do
+          case "$1" in
+            -e)
+              env_var="${2:-}"
+              shift 2
+              ;;
+            --rm|-T|--no-deps)
+              shift
+              ;;
+            *)
+              break
+              ;;
+          esac
+        done
+        service="${1:-}"
+        shift || true
+        if [[ -n "${MOCK_LOG:-}" ]]; then
+          printf 'compose-run service=%s env=%s cmd=%s\n' "${service}" "${env_var}" "$*" >> "${MOCK_LOG}"
+        fi
+        # Only the one-shot migration job is emulated: it encrypts the
+        # super-admin password with the real credential helper.
+        if [[ "${service}" != "migrate" ]]; then
+          exit 0
+        fi
+        password="${NEW_SUPER_ADMIN_PASSWORD:-}"
+        if [[ -z "${password}" ]]; then
+          printf 'NEW_SUPER_ADMIN_PASSWORD is not set\n' >&2
+          exit 1
+        fi
+        key="${SETTINGS_ENCRYPTION_KEY:-}"
+        if [[ -z "${key}" && -f .env ]]; then
+          key="$(grep -E '^SETTINGS_ENCRYPTION_KEY=' .env | tail -n 1 | cut -d= -f2-)"
+        fi
+        if [[ -z "${key}" ]]; then
+          printf 'SETTINGS_ENCRYPTION_KEY is not set\n' >&2
+          exit 1
+        fi
+        SETTINGS_ENCRYPTION_KEY="${key}" NEW_SUPER_ADMIN_PASSWORD="${password}" \
+          node "${MOCK_REPO_ROOT:-.}/deploy/tests/encrypt-password.js"
+        exit $?
+      ;;
+      *)
+        exit 0
+        ;;
+    esac
+    ;;
+  *)
+    exit 0
+    ;;
+esac
