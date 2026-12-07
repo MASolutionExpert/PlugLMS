@@ -9,10 +9,16 @@
  * The report is built from real rows only; a participant who never joined or never took the
  * exam is reported as absent/not graded rather than fabricated (charter section 3).
  *
+ * The rows are paged server-side (cursor pagination). The summary is computed with database-side
+ * aggregations, so opening the report no longer reads every participant, every join event and
+ * every attempt of the course into the Node process.
+ *
  * Permission checks live in app/api/.../route.ts via authorize(...) (charter section 2).
  */
 
-import { prisma } from './prisma';
+import { Prisma } from '@prisma/client';
+import { prisma, isRecordNotFoundError } from './prisma';
+import { attemptDenominator, examPercentage } from './exam';
 
 export interface CourseReportRow {
   userId: number;
@@ -55,43 +61,154 @@ export interface CourseReport {
     averageScore: number; // mean awarded of graded attempts, 0 when none
     averagePercentage: number;
   };
+  /** The participants of this page. */
   rows: CourseReportRow[];
+  /** The cursor of the next page, or null when this is the last page. */
+  nextCursor: number | null;
 }
 
-/** Build the full attendance + exam-score report for one course. */
-export async function getCourseReport(courseId: number): Promise<CourseReport | null> {
+/** The largest page the report endpoint will serve. */
+export const REPORT_PAGE_MAX = 100;
+
+/** The default number of participants per report page. */
+export const REPORT_PAGE_DEFAULT = 50;
+
+function clampPageSize(limit: number | undefined): number {
+  const value = Math.trunc(limit ?? REPORT_PAGE_DEFAULT);
+  if (!Number.isFinite(value) || value <= 0) return REPORT_PAGE_DEFAULT;
+  return Math.min(value, REPORT_PAGE_MAX);
+}
+
+/** The latest graded attempt of a participant. */
+type LatestGrade = { awarded: number; total: number; percentage: number | null };
+
+/**
+ * The latest graded attempt per participant.
+ *
+ * The newest attempt wins (`submittedAt desc, id desc`), the same rule the exam view uses. The
+ * lookup is done in two database steps: a grouped maximum of the submission time per participant,
+ * then the matching attempt rows. That keeps the number of transferred rows proportional to the
+ * number of participants instead of the number of attempts.
+ */
+async function latestGradedAttempts(
+  examId: number,
+  maximumScore: number,
+  userIds?: number[],
+): Promise<Map<number, LatestGrade>> {
+  const where = {
+    examId,
+    status: 'graded',
+    ...(userIds && userIds.length > 0 ? { userId: { in: userIds } } : {}),
+  };
+
+  const grouped = await prisma.examAttempt.groupBy({
+    by: ['userId'],
+    where,
+    _max: { submittedAt: true },
+  });
+
+  const latestDates = grouped
+    .map((row) => row._max.submittedAt)
+    .filter((value): value is Date => value instanceof Date);
+  if (latestDates.length === 0) return new Map();
+
+  const attempts = await prisma.examAttempt.findMany({
+    where: { ...where, submittedAt: { in: latestDates } },
+    select: { id: true, userId: true, awarded: true, total: true, submittedAt: true },
+  });
+
+  const newest = new Map<number, (typeof attempts)[number]>();
+  for (const attempt of attempts) {
+    const current = newest.get(attempt.userId);
+    if (!current) {
+      newest.set(attempt.userId, attempt);
+      continue;
+    }
+    const currentAt = current.submittedAt?.getTime() ?? 0;
+    const attemptAt = attempt.submittedAt?.getTime() ?? 0;
+    if (attemptAt > currentAt || (attemptAt === currentAt && attempt.id > current.id)) {
+      newest.set(attempt.userId, attempt);
+    }
+  }
+
+  const grades = new Map<number, LatestGrade>();
+  for (const [userId, attempt] of newest) {
+    const awarded = attempt.awarded ?? 0;
+    const total = attemptDenominator(attempt.total, maximumScore);
+    grades.set(userId, { awarded, total, percentage: examPercentage(awarded, total) });
+  }
+  return grades;
+}
+
+/**
+ * Build one page of the attendance + exam-score report for a course.
+ *
+ * `cursor` is the participant id of the last row of the previous page; `limit` is clamped to
+ * {@link REPORT_PAGE_MAX}. The summary always describes the whole course, not the page.
+ */
+export async function getCourseReport(
+  courseId: number,
+  { cursor = null, limit = REPORT_PAGE_DEFAULT }: { cursor?: number | null; limit?: number } = {},
+): Promise<CourseReport | null> {
+  const pageSize = clampPageSize(limit);
+
   const course = await prisma.course.findUnique({
     where: { id: courseId },
-    include: {
-      participants: { include: { user: true }, orderBy: { addedAt: 'asc' } },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      startsAt: true,
+      endsAt: true,
     },
   });
   if (!course) return null;
 
   const exam = await prisma.exam.findUnique({
     where: { courseId },
-    // Most recently submitted first, so the reported grade is the participant's latest attempt
-    // (matches the "latestAwarded" ordering in lib/exams.ts).
-    include: { attempts: { orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }] } },
+    select: { id: true, title: true, status: true, maximumScore: true },
   });
+  const maximumScore = exam?.maximumScore ?? 0;
 
-  // Latest graded attempt per participant: iterate newest-first and keep the first (newest) one.
-  const latestGrade = new Map<number, { awarded: number; total: number }>();
-  if (exam) {
-    for (const attempt of exam.attempts) {
-      if (attempt.status !== 'graded') continue;
-      if (latestGrade.has(attempt.userId)) continue;
-      latestGrade.set(attempt.userId, {
-        awarded: attempt.awarded ?? 0,
-        total: attempt.total ?? exam.maximumScore,
-      });
-    }
+  // The page of participants.
+  let participants: Prisma.CourseParticipantGetPayload<{ include: { user: true } }>[];
+  try {
+    participants = await prisma.courseParticipant.findMany({
+      where: { courseId },
+      orderBy: [{ addedAt: 'asc' }, { userId: 'asc' }],
+      take: pageSize + 1,
+      ...(cursor ? { cursor: { courseId_userId: { courseId, userId: cursor } }, skip: 1 } : {}),
+      include: { user: true },
+    });
+  } catch (error) {
+    // The cursor row was removed in the meantime: answer with an empty page instead of an error.
+    if (isRecordNotFoundError(error)) participants = [];
+    else throw error;
   }
 
-  const attendance = await prisma.courseAttendance.findMany({
-    where: { courseId },
-    orderBy: { joinedAt: 'asc' },
-  });
+  const hasMore = participants.length > pageSize;
+  const page = hasMore ? participants.slice(0, pageSize) : participants;
+  const pageUserIds = page.map((participant) => participant.userId);
+
+  // The summary of the whole course, computed by the database.
+  const [participantCount, attendanceByUser] = await Promise.all([
+    prisma.courseParticipant.count({ where: { courseId } }),
+    prisma.courseAttendance.groupBy({ by: ['userId'], where: { courseId } }),
+  ]);
+
+  // The page's attendance rows and grades.
+  const [attendance, grades] = await Promise.all([
+    pageUserIds.length > 0
+      ? prisma.courseAttendance.findMany({
+          where: { courseId, userId: { in: pageUserIds } },
+          orderBy: { joinedAt: 'asc' },
+        })
+      : Promise.resolve([]),
+    exam
+      ? latestGradedAttempts(exam.id, maximumScore, pageUserIds)
+      : Promise.resolve(new Map<number, LatestGrade>()),
+  ]);
+
   // Group join events per participant; the earliest is the "joined at" shown in the report.
   const joinsByUser = new Map<number, Array<{ joinedAt: Date; source: string }>>();
   for (const row of attendance) {
@@ -100,9 +217,9 @@ export async function getCourseReport(courseId: number): Promise<CourseReport | 
     joinsByUser.set(row.userId, list);
   }
 
-  const rows: CourseReportRow[] = course.participants.map((participant) => {
+  const rows: CourseReportRow[] = page.map((participant) => {
     const joins = joinsByUser.get(participant.userId) ?? [];
-    const grade = latestGrade.get(participant.userId);
+    const grade = grades.get(participant.userId);
     return {
       userId: participant.userId,
       fullName: participant.user.fullName,
@@ -114,22 +231,14 @@ export async function getCourseReport(courseId: number): Promise<CourseReport | 
       examTaken: !!grade,
       awarded: grade ? grade.awarded : null,
       total: grade ? grade.total : null,
-      percentage:
-        grade && grade.total > 0 ? Math.round((grade.awarded / grade.total) * 10000) / 100 : null,
+      percentage: grade ? grade.percentage : null,
     };
   });
 
-  const attendedCount = rows.filter((row) => row.attended).length;
-  const graded = rows.filter((row) => row.examTaken);
-  const participantCount = rows.length;
-  const averageScore =
-    graded.length > 0
-      ? Math.round((graded.reduce((sum, row) => sum + (row.awarded ?? 0), 0) / graded.length) * 100) / 100
-      : 0;
-  const averagePercentage =
-    graded.length > 0
-      ? Math.round((graded.reduce((sum, row) => sum + (row.percentage ?? 0), 0) / graded.length) * 100) / 100
-      : 0;
+  // The graded averages cover the whole course, not the page.
+  const allGrades = exam ? await latestGradedAttempts(exam.id, maximumScore) : new Map<number, LatestGrade>();
+  const attendedCount = attendanceByUser.length;
+  const gradedValues = [...allGrades.values()];
 
   return {
     course: {
@@ -151,10 +260,42 @@ export async function getCourseReport(courseId: number): Promise<CourseReport | 
       attended: attendedCount,
       absent: participantCount - attendedCount,
       attendanceRate: participantCount > 0 ? Math.round((attendedCount / participantCount) * 10000) / 100 : 0,
-      gradedCount: graded.length,
-      averageScore,
-      averagePercentage,
+      gradedCount: gradedValues.length,
+      averageScore:
+        gradedValues.length > 0
+          ? Math.round((gradedValues.reduce((sum, grade) => sum + grade.awarded, 0) / gradedValues.length) * 100) / 100
+          : 0,
+      averagePercentage:
+        gradedValues.length > 0
+          ? Math.round(
+              (gradedValues.reduce((sum, grade) => sum + (grade.percentage ?? 0), 0) / gradedValues.length) * 100,
+            ) / 100
+          : 0,
     },
     rows,
+    nextCursor: hasMore && page.length > 0 ? page[page.length - 1].userId : null,
   };
+}
+
+/**
+ * The report of a course with every participant row.
+ *
+ * The export needs all rows, so they are collected page by page — the same paged query the
+ * dashboard uses, walked until the last page.
+ */
+export async function getFullCourseReport(courseId: number): Promise<CourseReport | null> {
+  const first = await getCourseReport(courseId, { limit: REPORT_PAGE_MAX });
+  if (!first) return null;
+  if (first.nextCursor === null) return first;
+
+  const rows = [...first.rows];
+  let cursor: number | null = first.nextCursor;
+  while (cursor !== null) {
+    const page = await getCourseReport(courseId, { cursor, limit: REPORT_PAGE_MAX });
+    if (!page) break;
+    rows.push(...page.rows);
+    cursor = page.nextCursor;
+  }
+
+  return { ...first, rows, nextCursor: null };
 }

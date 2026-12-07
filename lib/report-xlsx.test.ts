@@ -41,6 +41,7 @@ const report = (): CourseReport => ({
       percentage: null,
     },
   ],
+  nextCursor: null,
 });
 
 interface ZipEntry {

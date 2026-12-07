@@ -48,6 +48,8 @@ interface CourseReport {
     averagePercentage: number;
   };
   rows: ReportRow[];
+  /** The cursor of the next page of participants; null when this is the last page. */
+  nextCursor: number | null;
 }
 
 function apiErrorMessage(error: unknown, fallback: string): string {
@@ -57,24 +59,46 @@ function apiErrorMessage(error: unknown, fallback: string): string {
 export default function ReportPanel({ courseId }: { courseId: string }) {
   const [report, setReport] = useState<CourseReport | null>(null);
   const [loading, setLoading] = useState(false);
+  // Server-side pagination: the cursor of every visited page, so "previous" can walk back.
+  const [cursorStack, setCursorStack] = useState<Array<number | null>>([null]);
+  const cursor = cursorStack[cursorStack.length - 1] ?? null;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const { data } = await api.get<{ item: CourseReport }>(`/api/courses/${courseId}/report`);
-      setReport(data.item);
-    } catch (error) {
-      const status = (error as { response?: { status?: number } })?.response?.status;
-      if (status !== 404) message.error(apiErrorMessage(error, 'بارگذاری گزارش ناموفق بود'));
-      setReport(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [courseId]);
+  const load = useCallback(
+    async (target: number | null) => {
+      setLoading(true);
+      try {
+        const query = target === null ? '' : `?cursor=${target}`;
+        const { data } = await api.get<{ item: CourseReport }>(
+          `/api/courses/${courseId}/report${query}`,
+        );
+        setReport(data.item);
+      } catch (error) {
+        const status = (error as { response?: { status?: number } })?.response?.status;
+        if (status !== 404) message.error(apiErrorMessage(error, 'بارگذاری گزارش ناموفق بود'));
+        setReport(null);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [courseId],
+  );
 
   useEffect(() => {
-    void load();
+    void load(null);
   }, [load]);
+
+  const nextPage = () => {
+    if (!report || report.nextCursor === null) return;
+    setCursorStack([...cursorStack, report.nextCursor]);
+    void load(report.nextCursor);
+  };
+
+  const prevPage = () => {
+    if (cursorStack.length <= 1) return;
+    const stack = cursorStack.slice(0, -1);
+    setCursorStack(stack);
+    void load(stack[stack.length - 1] ?? null);
+  };
 
   const exportReport = (format: 'csv' | 'xlsx') => {
     // Browser handles the download natively with the token it already holds.
@@ -123,7 +147,7 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
       style={{ marginBottom: 16 }}
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load(cursor)}>
             به‌روزرسانی
           </Button>
           {can('reports.export') ? (
@@ -158,6 +182,22 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
         ) : (
           <Table rowKey="userId" columns={columns} dataSource={report.rows} pagination={false} />
         )}
+
+        <Space>
+          <Button onClick={prevPage} disabled={cursorStack.length <= 1} loading={loading}>
+            صفحه قبلی
+          </Button>
+          <Button onClick={nextPage} disabled={report.nextCursor === null} loading={loading}>
+            صفحه بعدی
+          </Button>
+          <Text type="secondary">
+            {report.rows.length > 0
+              ? `${report.rows.length} شرکت‌کننده در این صفحه`
+              : 'شرکت‌کننده‌ای در این صفحه نیست'}
+            {' — '}
+            مجموع {report.summary.participants} شرکت‌کننده
+          </Text>
+        </Space>
 
         <Text type="secondary">
           حضور از طریق رویداد واقعی ورود به وبینار ثبت می‌شود؛ شرکت‌کننده‌ای که وارد نشده باشد در فهرست

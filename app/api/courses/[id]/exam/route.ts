@@ -4,7 +4,7 @@ import { authorize } from '@/lib/auth-guard';
 import { errorResponse, requestMeta } from '@/lib/http';
 import { logAudit } from '@/lib/audit';
 import { parseBody, createExamSchema, updateExamSchema } from '@/lib/validation';
-import { getExamView } from '@/lib/exams';
+import { getExamView, parseExamViewOptions } from '@/lib/exams';
 
 /** PATCH /api/courses/[id]/exam — update the exam settings (exams.manage) */
 export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -44,7 +44,9 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     ...requestMeta(request),
   });
 
-  const view = await getExamView(courseId);
+  const page = parseExamViewOptions(request.nextUrl.searchParams);
+  if (!page.ok) return errorResponse(page.message);
+  const view = await getExamView(courseId, page.options);
   return NextResponse.json({ item: view });
 }
 
@@ -57,7 +59,12 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   const courseId = Number(id);
   if (!Number.isInteger(courseId) || courseId <= 0) return errorResponse('شناسه دوره نامعتبر است');
 
-  const exam = await getExamView(courseId);
+  // The questions and the attempts of the exam are paged: the client asks for one page of each
+  // list and receives the cursor of the next page.
+  const page = parseExamViewOptions(request.nextUrl.searchParams);
+  if (!page.ok) return errorResponse(page.message);
+
+  const exam = await getExamView(courseId, page.options);
   if (!exam) return errorResponse('برای این دوره آزمونی ساخته نشده است', 404);
   return NextResponse.json({ item: exam });
 }
@@ -104,6 +111,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     ...requestMeta(request),
   });
 
-  const view = await getExamView(courseId);
+  const page = parseExamViewOptions(request.nextUrl.searchParams);
+  if (!page.ok) return errorResponse(page.message);
+  const view = await getExamView(courseId, page.options);
   return NextResponse.json({ item: view }, { status: 201 });
 }

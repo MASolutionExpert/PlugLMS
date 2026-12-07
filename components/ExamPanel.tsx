@@ -19,6 +19,7 @@ import {
   message,
 } from 'antd';
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import dayjs from 'dayjs';
 import { api } from '@/lib/api-client';
 
 const { Text } = Typography;
@@ -44,6 +45,26 @@ interface ExamQuestion {
   options: ExamOption[];
 }
 
+interface PageInfo {
+  /** The number of rows in the whole list, not only in this page. */
+  total: number;
+  /** The cursor of the next page, or null when this is the last page. */
+  nextCursor: number | null;
+}
+
+interface ExamAttemptRow {
+  attemptId: number;
+  userId: number;
+  fullName: string;
+  attemptNumber: number;
+  status: string;
+  awarded: number | null;
+  total: number | null;
+  percentage: number | null;
+  startedAt: string;
+  submittedAt: string | null;
+}
+
 interface ExamView {
   id: number;
   courseId: number;
@@ -57,7 +78,11 @@ interface ExamView {
   shuffleQuestions: boolean;
   questions: ExamQuestion[];
   archivedQuestions: ExamQuestion[];
+  questionsPage: PageInfo;
+  archivedQuestionsPage: PageInfo;
   attempts: { total: number; graded: number; latestAwarded: number | null };
+  attemptRows: ExamAttemptRow[];
+  attemptsPage: PageInfo;
 }
 
 const STATUS_LABEL: Record<ExamView['status'], { text: string; color: string }> = {
@@ -92,6 +117,10 @@ interface QuestionFormValues {
 export default function ExamPanel({ courseId }: { courseId: string }) {
   const [exam, setExam] = useState<ExamView | null>(null);
   const [loading, setLoading] = useState(false);
+  // Server-side pagination: the cursor of every visited page of each paged list.
+  const [questionCursors, setQuestionCursors] = useState<Array<number | null>>([null]);
+  const [archivedCursors, setArchivedCursors] = useState<Array<number | null>>([null]);
+  const [attemptCursors, setAttemptCursors] = useState<Array<number | null>>([null]);
   const [creating, setCreating] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [savingQuestion, setSavingQuestion] = useState(false);
@@ -100,33 +129,109 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
   const [createForm] = Form.useForm<{ title: string }>();
   const [selectedType, setSelectedType] = useState<QuestionType>('single');
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const { data } = await api.get<{ item: ExamView }>(`/api/courses/${courseId}/exam`);
-      setExam(data.item);
-    } catch (error) {
-      const status = (error as { response?: { status?: number } })?.response?.status;
-      if (status !== 404) message.error(apiErrorMessage(error, 'بارگذاری آزمون ناموفق بود'));
-      setExam(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [courseId]);
+  const load = useCallback(
+    async (cursors?: { questions?: number | null; archived?: number | null; attempts?: number | null }) => {
+      setLoading(true);
+      try {
+        // The questions and the attempts are paged on the server: the client asks for one page of
+        // each list and follows the cursors it gets back.
+        const query = new URLSearchParams();
+        if (cursors?.questions) query.set('questionsCursor', String(cursors.questions));
+        if (cursors?.archived) query.set('archivedCursor', String(cursors.archived));
+        if (cursors?.attempts) query.set('attemptsCursor', String(cursors.attempts));
+        const suffix = query.toString();
+        const { data } = await api.get<{ item: ExamView }>(
+          `/api/courses/${courseId}/exam${suffix ? `?${suffix}` : ''}`,
+        );
+        setExam(data.item);
+      } catch (error) {
+        const status = (error as { response?: { status?: number } })?.response?.status;
+        if (status !== 404) message.error(apiErrorMessage(error, 'بارگذاری آزمون ناموفق بود'));
+        setExam(null);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [courseId],
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  const currentQuestionCursor = questionCursors[questionCursors.length - 1] ?? null;
+  const currentArchivedCursor = archivedCursors[archivedCursors.length - 1] ?? null;
+  const currentAttemptCursor = attemptCursors[attemptCursors.length - 1] ?? null;
+
+  /** Reload one of the paged lists. */
+  const loadList = (kind: 'questions' | 'archived' | 'attempts', cursor: number | null) => {
+    if (kind === 'questions') void load({ questions: cursor });
+    else if (kind === 'archived') void load({ archived: cursor });
+    else void load({ attempts: cursor });
+  };
+
+  const nextQuestionPage = () => {
+    const next = exam?.questionsPage.nextCursor;
+    if (next === null || next === undefined) return;
+    setQuestionCursors([...questionCursors, next]);
+    loadList('questions', next);
+  };
+
+  const prevQuestionPage = () => {
+    if (questionCursors.length <= 1) return;
+    const stack = questionCursors.slice(0, -1);
+    setQuestionCursors(stack);
+    loadList('questions', stack[stack.length - 1] ?? null);
+  };
+
+  const nextArchivedPage = () => {
+    const next = exam?.archivedQuestionsPage.nextCursor;
+    if (next === null || next === undefined) return;
+    setArchivedCursors([...archivedCursors, next]);
+    loadList('archived', next);
+  };
+
+  const prevArchivedPage = () => {
+    if (archivedCursors.length <= 1) return;
+    const stack = archivedCursors.slice(0, -1);
+    setArchivedCursors(stack);
+    loadList('archived', stack[stack.length - 1] ?? null);
+  };
+
+  const nextAttemptPage = () => {
+    const next = exam?.attemptsPage.nextCursor;
+    if (next === null || next === undefined) return;
+    setAttemptCursors([...attemptCursors, next]);
+    loadList('attempts', next);
+  };
+
+  const prevAttemptPage = () => {
+    if (attemptCursors.length <= 1) return;
+    const stack = attemptCursors.slice(0, -1);
+    setAttemptCursors(stack);
+    loadList('attempts', stack[stack.length - 1] ?? null);
+  };
+
+  /** Reload every list of the current page (after a change of the exam). */
+  const reloadCurrentPages = () =>
+    load({
+      questions: currentQuestionCursor,
+      archived: currentArchivedCursor,
+      attempts: currentAttemptCursor,
+    });
+
   const createExam = async () => {
     const values = await createForm.validateFields();
     setCreating(true);
     try {
-      const { data } = await api.post<{ item: ExamView }>(`/api/courses/${courseId}/exam`, {
+      await api.post<{ item: ExamView }>(`/api/courses/${courseId}/exam`, {
         title: values.title,
         status: 'draft',
       });
-      setExam(data.item);
+      setQuestionCursors([null]);
+      setArchivedCursors([null]);
+      setAttemptCursors([null]);
+      await load();
       message.success('آزمون ساخته شد؛ اکنون سؤال‌ها را اضافه کنید');
       setCreateOpen(false);
       createForm.resetFields();
@@ -139,8 +244,8 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
 
   const changeStatus = async (status: ExamView['status']) => {
     try {
-      const { data } = await api.patch<{ item: ExamView }>(`/api/courses/${courseId}/exam`, { status });
-      setExam(data.item);
+      await api.patch<{ item: ExamView }>(`/api/courses/${courseId}/exam`, { status });
+      await reloadCurrentPages();
       message.success('وضعیت آزمون ذخیره شد');
     } catch (error) {
       message.error(apiErrorMessage(error, 'ذخیره وضعیت ناموفق بود'));
@@ -176,11 +281,8 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
     }
     setSavingQuestion(true);
     try {
-      const { data } = await api.post<{ item: ExamView }>(
-        `/api/courses/${courseId}/exam/questions`,
-        payload,
-      );
-      setExam(data.item);
+      await api.post<{ item: ExamView }>(`/api/courses/${courseId}/exam/questions`, payload);
+      await reloadCurrentPages();
       message.success('سؤال افزوده شد');
       setQuestionOpen(false);
       form.resetFields();
@@ -194,11 +296,10 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
 
   const removeQuestion = async (questionId: number) => {
     try {
-      const { data } = await api.delete<{ item: ExamView }>(
-        `/api/courses/${courseId}/exam/questions`,
-        { params: { questionId } },
-      );
-      setExam(data.item);
+      await api.delete<{ item: ExamView }>(`/api/courses/${courseId}/exam/questions`, {
+        params: { questionId },
+      });
+      await reloadCurrentPages();
       message.success('سؤال بایگانی شد و از آزمون‌های جدید کنار گذاشته شد');
     } catch (error) {
       message.error(apiErrorMessage(error, 'بایگانی سؤال ناموفق بود'));
@@ -244,6 +345,34 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
       render: (_: unknown, row: ExamQuestion) => (
         <Tag color="default">{row.archivedAt ? 'بایگانی‌شده' : '—'}</Tag>
       ),
+    },
+  ];
+
+  const attemptColumns = [
+    { title: 'شرکت‌کننده', dataIndex: 'fullName' },
+    { title: 'تلاش', dataIndex: 'attemptNumber', width: 72 },
+    {
+      title: 'وضعیت',
+      dataIndex: 'status',
+      width: 110,
+      render: (status: string) => (
+        <Tag color={status === 'graded' ? 'green' : status === 'in_progress' ? 'blue' : 'default'}>
+          {status === 'graded' ? 'تصحیح‌شده' : status === 'in_progress' ? 'در حال پاسخ' : status}
+        </Tag>
+      ),
+    },
+    {
+      title: 'امتیاز',
+      key: 'score',
+      width: 170,
+      render: (_: unknown, row: ExamAttemptRow) =>
+        row.awarded === null ? '—' : `${row.awarded} از ${row.total} (${row.percentage}%)`,
+    },
+    {
+      title: 'زمان ارسال',
+      dataIndex: 'submittedAt',
+      width: 160,
+      render: (value: string | null) => (value ? dayjs(value).format('YYYY/MM/DD HH:mm') : '—'),
     },
   ];
 
@@ -294,7 +423,7 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
       style={{ marginBottom: 16 }}
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void reloadCurrentPages()}>
             به‌روزرسانی
           </Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={openQuestion}>
@@ -317,8 +446,8 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
               ]}
             />
           </Descriptions.Item>
-          <Descriptions.Item label="سؤال‌ها">{exam.questions.length} سؤال</Descriptions.Item>
-          <Descriptions.Item label="سؤال‌های بایگانی‌شده">{exam.archivedQuestions.length} سؤال</Descriptions.Item>
+          <Descriptions.Item label="سؤال‌ها">{exam.questionsPage.total} سؤال</Descriptions.Item>
+          <Descriptions.Item label="سؤال‌های بایگانی‌شده">{exam.archivedQuestionsPage.total} سؤال</Descriptions.Item>
           <Descriptions.Item label="حداکثر امتیاز">{exam.maximumScore}</Descriptions.Item>
           <Descriptions.Item label="مدت آزمون">{Math.round(exam.durationSeconds / 60)} دقیقه</Descriptions.Item>
           <Descriptions.Item label="تعداد تلاش مجاز">{exam.attemptLimit}</Descriptions.Item>
@@ -327,17 +456,33 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
           </Descriptions.Item>
         </Descriptions>
 
-        {exam.questions.length === 0 ? (
+        {exam.questionsPage.total === 0 ? (
           <Alert type="info" showIcon message="هنوز سؤالی اضافه نشده است؛ با دکمه «سؤال جدید» شروع کنید." />
         ) : (
           <Table rowKey="id" columns={columns} dataSource={exam.questions} pagination={false} />
         )}
 
-        {exam.archivedQuestions.length > 0 && (
+        <Space>
+          <Button onClick={prevQuestionPage} disabled={questionCursors.length <= 1} loading={loading}>
+            صفحه قبلی
+          </Button>
+          <Button
+            onClick={nextQuestionPage}
+            disabled={exam.questionsPage.nextCursor === null}
+            loading={loading}
+          >
+            صفحه بعدی
+          </Button>
+          <Text type="secondary">
+            {exam.questions.length} سؤال در این صفحه — مجموع {exam.questionsPage.total} سؤال
+          </Text>
+        </Space>
+
+        {exam.archivedQuestionsPage.total > 0 && (
           <Card
             size="small"
             title="سؤال‌های بایگانی‌شده"
-            extra={<Tag>{exam.archivedQuestions.length} سؤال</Tag>}
+            extra={<Tag>{exam.archivedQuestionsPage.total} سؤال</Tag>}
             styles={{ body: { paddingTop: 8 } }}
           >
             <Text type="secondary">
@@ -351,8 +496,57 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
               pagination={false}
               style={{ marginTop: 12 }}
             />
+            <Space style={{ marginTop: 12 }}>
+              <Button onClick={prevArchivedPage} disabled={archivedCursors.length <= 1} loading={loading}>
+                صفحه قبلی
+              </Button>
+              <Button
+                onClick={nextArchivedPage}
+                disabled={exam.archivedQuestionsPage.nextCursor === null}
+                loading={loading}
+              >
+                صفحه بعدی
+              </Button>
+              <Text type="secondary">
+                {exam.archivedQuestions.length} سؤال در این صفحه — مجموع {exam.archivedQuestionsPage.total} سؤال
+              </Text>
+            </Space>
           </Card>
         )}
+
+        <Card
+          size="small"
+          title="تلاش‌های آزمون"
+          extra={<Tag>{exam.attemptsPage.total} تلاش</Tag>}
+          styles={{ body: { paddingTop: 8 } }}
+        >
+          {exam.attemptRows.length === 0 ? (
+            <Text type="secondary">هنوز تلاشی برای این آزمون ثبت نشده است.</Text>
+          ) : (
+            <Table
+              rowKey="attemptId"
+              size="small"
+              columns={attemptColumns}
+              dataSource={exam.attemptRows}
+              pagination={false}
+            />
+          )}
+          <Space style={{ marginTop: 12 }}>
+            <Button onClick={prevAttemptPage} disabled={attemptCursors.length <= 1} loading={loading}>
+              صفحه قبلی
+            </Button>
+            <Button
+              onClick={nextAttemptPage}
+              disabled={exam.attemptsPage.nextCursor === null}
+              loading={loading}
+            >
+              صفحه بعدی
+            </Button>
+            <Text type="secondary">
+              {exam.attemptRows.length} تلاش در این صفحه — مجموع {exam.attemptsPage.total} تلاش
+            </Text>
+          </Space>
+        </Card>
       </Space>
 
       <Modal

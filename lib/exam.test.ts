@@ -3,6 +3,10 @@ import {
   scoreExam,
   shuffleIndices,
   isExamQuestionType,
+  examDenominator,
+  attemptDenominator,
+  examPercentage,
+  examScore,
   EXAM_QUESTION_TYPES,
   type ExamOptionLike,
   type ExamQuestionLike,
@@ -128,6 +132,91 @@ describe('scoreExam', () => {
   it('clamps a negative stored score', () => {
     const negative: ExamQuestionLike[] = [{ id: 1, type: 'single', score: -5, options: [single(true)] }];
     expect(scoreExam(negative, [{ selected: [0] }]).awarded).toBe(0);
+  });
+});
+
+describe('examDenominator', () => {
+  it('uses the advertised maximum score', () => {
+    expect(examDenominator(100)).toBe(100);
+  });
+
+  it('rejects a maximum score that cannot be used', () => {
+    expect(examDenominator(0)).toBe(0);
+    expect(examDenominator(-10)).toBe(0);
+    expect(examDenominator(Number.NaN)).toBe(0);
+  });
+
+  it('truncates a fractional maximum score', () => {
+    expect(examDenominator(12.7)).toBe(12);
+  });
+});
+
+describe('attemptDenominator', () => {
+  it('prefers the total recorded with the attempt', () => {
+    expect(attemptDenominator(40, 100)).toBe(40);
+  });
+
+  it('falls back to the current maximum score of the exam', () => {
+    expect(attemptDenominator(null, 100)).toBe(100);
+    expect(attemptDenominator(undefined, 100)).toBe(100);
+    expect(attemptDenominator(0, 100)).toBe(100);
+  });
+
+  it('is zero when neither source is usable', () => {
+    expect(attemptDenominator(null, 0)).toBe(0);
+  });
+});
+
+describe('examPercentage', () => {
+  it('computes the percentage against the denominator', () => {
+    expect(examPercentage(25, 100)).toBe(25);
+    expect(examPercentage(1, 3)).toBe(33.33);
+  });
+
+  it('returns null when there is no score or no denominator', () => {
+    expect(examPercentage(null, 100)).toBeNull();
+    expect(examPercentage(undefined, 100)).toBeNull();
+    expect(examPercentage(10, 0)).toBeNull();
+  });
+});
+
+describe('examScore', () => {
+  it('maps the raw result onto the scale of the exam', () => {
+    expect(examScore({ maximumScore: 100, rawAwarded: 40, rawTotal: 50 })).toEqual({
+      total: 100,
+      awarded: 80,
+      percentage: 80,
+    });
+  });
+
+  it('caps the raw points at the raw total', () => {
+    expect(examScore({ maximumScore: 100, rawAwarded: 70, rawTotal: 50 })).toEqual({
+      total: 100,
+      awarded: 100,
+      percentage: 100,
+    });
+  });
+
+  it('keeps the awarded points and the percentage consistent', () => {
+    const score = examScore({ maximumScore: 20, rawAwarded: 7, rawTotal: 10 });
+    expect(score.awarded).toBe(14);
+    expect(score.percentage).toBe(70);
+  });
+
+  it('reports nothing when the exam has no usable maximum score', () => {
+    expect(examScore({ maximumScore: 0, rawAwarded: 10, rawTotal: 10 })).toEqual({
+      total: 0,
+      awarded: 0,
+      percentage: 0,
+    });
+  });
+
+  it('reports zero when the raw total is zero', () => {
+    expect(examScore({ maximumScore: 100, rawAwarded: 0, rawTotal: 0 })).toEqual({
+      total: 100,
+      awarded: 0,
+      percentage: 0,
+    });
   });
 });
 

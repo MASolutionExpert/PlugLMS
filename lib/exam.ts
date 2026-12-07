@@ -67,7 +67,77 @@ export function scoreQuestion(
   return clamped;
 }
 
-/** Sum of points earned over the whole exam, capped at the exam total. */
+/**
+ * The score scale of an exam.
+ *
+ * Every score in the system — the exam view, the participant summary and the course report — uses
+ * the same denominator: the exam's advertised `maximumScore`. The sum of the question points is
+ * only the internal grading scale; reporting it as the denominator would under-report every exam
+ * whose questions sum to less than the advertised maximum.
+ */
+export interface ExamScore {
+  /** The denominator every score is measured against. */
+  total: number;
+  /** The awarded points, on the `total` scale. */
+  awarded: number;
+  /** The awarded points as a percentage (0..100) of `total`. */
+  percentage: number;
+}
+
+/** The denominator of an exam: its advertised maximum score. Zero when it cannot be used. */
+export function examDenominator(maximumScore: number): number {
+  const value = Math.trunc(maximumScore);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * The denominator of a stored attempt.
+ *
+ * The total recorded with the attempt wins, so an attempt graded before the exam's maximum score
+ * changed keeps the scale it was graded on; the exam's current maximum score is the fallback.
+ */
+export function attemptDenominator(recordedTotal: number | null | undefined, maximumScore: number): number {
+  const recorded = Math.trunc(recordedTotal ?? 0);
+  if (Number.isFinite(recorded) && recorded > 0) return recorded;
+  return examDenominator(maximumScore);
+}
+
+/**
+ * The percentage of an awarded score against a denominator.
+ * Returns null when there is no score or no usable denominator, so a missing value is never
+ * reported as zero.
+ */
+export function examPercentage(awarded: number | null | undefined, denominator: number): number | null {
+  if (awarded === null || awarded === undefined) return null;
+  const value = Number(awarded);
+  if (!Number.isFinite(value) || !Number.isFinite(denominator) || denominator <= 0) return null;
+  return Math.round((value / denominator) * 10000) / 100;
+}
+
+/**
+ * Scale a raw grading result onto the exam's denominator — the single place where an exam score
+ * is computed. The raw points are capped at the raw total first, then mapped onto `maximumScore`,
+ * and the reported percentage is derived from the awarded points so the two can never disagree.
+ */
+export function examScore(input: {
+  maximumScore: number;
+  rawAwarded: number;
+  rawTotal: number;
+}): ExamScore {
+  const total = examDenominator(input.maximumScore);
+  const rawTotal = Math.max(0, Math.trunc(input.rawTotal) || 0);
+  const rawAwarded = Math.max(0, Math.trunc(input.rawAwarded) || 0);
+  const capped = rawTotal > 0 ? Math.min(rawAwarded, rawTotal) : 0;
+  const rawPercentage = rawTotal > 0 ? (capped / rawTotal) * 100 : 0;
+  const awarded = total > 0 ? Math.round((rawPercentage / 100) * total) : 0;
+  const percentage = examPercentage(awarded, total) ?? 0;
+  return { total, awarded, percentage };
+}
+
+/**
+ * Sum of points earned over the whole exam, capped at the exam total.
+ * This is the raw grading scale; `examScore` maps it onto the exam's denominator.
+ */
 export function scoreExam(
   questions: readonly ExamQuestionLike[],
   answers: ReadonlyArray<SubmittedAnswer>,

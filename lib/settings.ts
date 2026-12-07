@@ -39,7 +39,42 @@ export interface MaskedSettings {
   plugnmeet: { baseUrl: string; apiKeyConfigured: boolean; apiSecretConfigured: boolean };
 }
 
-async function readSettings(): Promise<Map<string, string>> {
+/**
+ * The decrypted settings are cached in memory for a short while.
+ *
+ * Every request that talks to an external service loads the settings, decrypts the secrets and
+ * then hands them to the SMS / PlugNmeet clients. Without a cache each request paid for a full
+ * table read plus an AES-256-GCM decryption per secret; the cache keeps that cost off the hot
+ * path. The window is short (a minute) so a settings change made in the panel is picked up
+ * quickly, and an explicit invalidation is issued as soon as a value is written.
+ */
+const SETTINGS_CACHE_TTL_MS = 60_000;
+
+let cachedSettings: Map<string, string> | null = null;
+let cachedAt = 0;
+let inFlightLoad: Promise<Map<string, string>> | null = null;
+
+/** Raised when a stored secret cannot be decrypted with the configured encryption key. */
+export class SettingsDecryptionError extends Error {
+  constructor(readonly key: string) {
+    super(`Stored setting "${key}" could not be decrypted with the configured SETTINGS_ENCRYPTION_KEY.`);
+    this.name = 'SettingsDecryptionError';
+  }
+}
+
+/**
+ * Drop the cached settings.
+ *
+ * Called after every write so a change made in the super-admin panel takes effect immediately
+ * instead of after the cache window.
+ */
+export function invalidateSettingsCache(): void {
+  cachedSettings = null;
+  cachedAt = 0;
+  inFlightLoad = null;
+}
+
+async function loadSettings(): Promise<Map<string, string>> {
   const rows = await prisma.setting.findMany();
   const map = new Map<string, string>();
   for (const row of rows) {
@@ -47,14 +82,41 @@ async function readSettings(): Promise<Map<string, string>> {
       try {
         map.set(row.key, decryptSecret(row.value));
       } catch {
-        // A value encrypted with a different SETTINGS_ENCRYPTION_KEY cannot be used; treat it as unset.
-        console.warn(`[settings] Could not decrypt "${row.key}"; ignoring it.`);
+        // A secret encrypted with a different SETTINGS_ENCRYPTION_KEY cannot be used. Treating it
+        // as unset would silently send messages with the environment fallback (or no credentials
+        // at all), so the failure is surfaced instead of being swallowed.
+        throw new SettingsDecryptionError(row.key);
       }
     } else {
       map.set(row.key, row.value);
     }
   }
   return map;
+}
+
+/**
+ * The stored settings, decrypted.
+ *
+ * A value that cannot be decrypted raises an error rather than being silently ignored: a
+ * half-readable configuration must not degrade into an apparently working one.
+ */
+export async function readSettings(): Promise<Map<string, string>> {
+  if (cachedSettings && Date.now() - cachedAt < SETTINGS_CACHE_TTL_MS) {
+    return cachedSettings;
+  }
+  if (inFlightLoad) return inFlightLoad;
+
+  inFlightLoad = loadSettings()
+    .then((map) => {
+      cachedSettings = map;
+      cachedAt = Date.now();
+      return map;
+    })
+    .finally(() => {
+      inFlightLoad = null;
+    });
+
+  return inFlightLoad;
 }
 
 async function writeSetting(key: string, value: string, isSecret = false): Promise<void> {
@@ -105,6 +167,7 @@ export async function saveSmsSettings(input: { provider: SmsProviderName; apiKey
   await writeSetting(SETTING_KEYS.smsProvider, input.provider);
   if (input.apiKey) await writeSetting(SETTING_KEYS.smsApiKey, input.apiKey, true);
   if (input.sender !== undefined) await writeSetting(SETTING_KEYS.smsSender, input.sender);
+  invalidateSettingsCache();
 }
 
 /** Persist PlugNmeet settings; empty key/secret keep the stored value. */
@@ -116,6 +179,7 @@ export async function savePlugnmeetSettings(input: {
   if (input.baseUrl !== undefined) await writeSetting(SETTING_KEYS.plugnmeetBaseUrl, input.baseUrl);
   if (input.apiKey) await writeSetting(SETTING_KEYS.plugnmeetApiKey, input.apiKey, true);
   if (input.apiSecret) await writeSetting(SETTING_KEYS.plugnmeetApiSecret, input.apiSecret, true);
+  invalidateSettingsCache();
 }
 
 /**

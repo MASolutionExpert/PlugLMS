@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authorize } from '@/lib/auth-guard';
 import { errorResponse, requestMeta } from '@/lib/http';
 import { logAudit } from '@/lib/audit';
-import { getCourseReport } from '@/lib/reports';
+import { getFullCourseReport } from '@/lib/reports';
 import { buildReportCsv, reportFileName } from '@/lib/report-csv';
 import { buildReportXlsx, reportXlsxFileName } from '@/lib/report-xlsx';
 
@@ -24,7 +24,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     return errorResponse('قالب خروجی فقط CSV یا XLSX است', 400);
   }
 
-  const report = await getCourseReport(courseId);
+  // The export always contains every participant of the course, not only the first page.
+  const report = await getFullCourseReport(courseId);
   if (!report) return errorResponse('دوره یافت نشد', 404);
 
   await logAudit({

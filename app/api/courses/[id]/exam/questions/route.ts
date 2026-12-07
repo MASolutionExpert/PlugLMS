@@ -4,7 +4,7 @@ import { authorize } from '@/lib/auth-guard';
 import { errorResponse, requestMeta } from '@/lib/http';
 import { logAudit } from '@/lib/audit';
 import { parseBody, examQuestionSchema } from '@/lib/validation';
-import { getExamView } from '@/lib/exams';
+import { getExamView, parseExamViewOptions } from '@/lib/exams';
 
 /** The exam of a course must exist before questions can be authored. */
 async function examOfCourse(courseId: number) {
@@ -66,7 +66,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     ...requestMeta(request),
   });
 
-  const view = await getExamView(courseId);
+  const page = parseExamViewOptions(request.nextUrl.searchParams);
+  if (!page.ok) return errorResponse(page.message);
+  const view = await getExamView(courseId, page.options);
   return NextResponse.json({ item: view }, { status: 201 });
 }
 
@@ -79,9 +81,19 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   const courseId = Number(id);
   if (!Number.isInteger(courseId) || courseId <= 0) return errorResponse('شناسه دوره نامعتبر است');
 
-  const exam = await getExamView(courseId);
+  // The active and the archived questions are paged separately; the response carries the cursor of
+  // the next page of each list.
+  const page = parseExamViewOptions(request.nextUrl.searchParams);
+  if (!page.ok) return errorResponse(page.message);
+
+  const exam = await getExamView(courseId, page.options);
   if (!exam) return errorResponse('برای این دوره آزمونی ساخته نشده است', 404);
-  return NextResponse.json({ items: exam.questions, archived: exam.archivedQuestions });
+  return NextResponse.json({
+    items: exam.questions,
+    archived: exam.archivedQuestions,
+    questionsPage: exam.questionsPage,
+    archivedQuestionsPage: exam.archivedQuestionsPage,
+  });
 }
 
 /** DELETE /api/courses/[id]/exam/questions?questionId=... — remove a question (exams.manage) */
@@ -120,6 +132,8 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
     ...requestMeta(request),
   });
 
-  const view = await getExamView(courseId);
+  const page = parseExamViewOptions(request.nextUrl.searchParams);
+  if (!page.ok) return errorResponse(page.message);
+  const view = await getExamView(courseId, page.options);
   return NextResponse.json({ item: view });
 }

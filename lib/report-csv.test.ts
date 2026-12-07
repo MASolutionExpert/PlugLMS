@@ -42,6 +42,7 @@ function makeReport(): CourseReport {
         percentage: null,
       },
     ],
+    nextCursor: null,
   };
 }
 
