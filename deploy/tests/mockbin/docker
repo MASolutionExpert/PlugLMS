@@ -75,6 +75,8 @@ case "${1:-}" in
           printf 'NEW_SUPER_ADMIN_PASSWORD is not set\n' >&2
           exit 1
         fi
+        # Docker Compose resolves ${VAR} from the shell environment first and
+        # from the project .env file second; the mock follows the same order.
         key="${SETTINGS_ENCRYPTION_KEY:-}"
         if [[ -z "${key}" && -f .env ]]; then
           key="$(grep -E '^SETTINGS_ENCRYPTION_KEY=' .env | tail -n 1 | cut -d= -f2-)"

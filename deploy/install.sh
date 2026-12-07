@@ -51,7 +51,7 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.15"
+DEFAULT_TAG="0.2.0-alpha.16"
 # The repository the installer asks for the published releases. The image tag
 # of an update is derived from the latest published release; the pinned
 # DEFAULT_TAG is only the fallback when GitHub cannot be reached.
@@ -59,7 +59,7 @@ RELEASE_REPO="MASolutionExpert/PlugLMS"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.6.1"
+INSTALLER_VERSION="1.6.2"
 # The database is a host package, not a container: the application connects to
 # it over the loopback interface, so no database image is ever pulled.
 DB_HOST="127.0.0.1"

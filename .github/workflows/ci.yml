@@ -76,7 +76,9 @@ jobs:
         with:
           node-version: '24'
       # The installer paths are exercised with the mock-Docker harness: no
-      # Docker daemon and no PostgreSQL server are needed on the runner.
+      # Docker daemon and no PostgreSQL server are needed on the runner. The
+      # harness runs with the sandbox .env as its only source of truth, so the
+      # throwaway values of this job cannot leak into a scenario.
       - name: Installer harness (mock Docker)
         run: bash deploy/tests/run-installer-tests.sh
       - name: Build the tools image
