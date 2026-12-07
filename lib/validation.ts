@@ -78,6 +78,14 @@ export const addParticipantsSchema = z.object({
   text: z.string().trim().min(1, 'فهرست شماره‌ها خالی است').max(20000, 'فهرست شماره‌ها بیش از حد بزرگ است'),
 });
 
+/**
+ * Rotate the join link of one participant. A join link is one-time and time-limited, so the
+ * operator needs to replace a link that was used, expired, or handed to the wrong person.
+ */
+export const rotateJoinLinkSchema = z.object({
+  phone: z.string().trim().min(1, 'شماره موبایل لازم است'),
+});
+
 // ── Exams (phase 3) ──────────────────────────────────────────────────
 
 export const examStatus = z.enum(['draft', 'scheduled', 'open'], {

@@ -39,3 +39,31 @@ export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
   },
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */
+
+/**
+ * True when the error is a Prisma unique-constraint violation (P2002).
+ *
+ * Used where a duplicate row is an expected outcome of a race (attendance, role assignment): the
+ * caller can continue instead of aborting a transaction that PostgreSQL has already marked failed.
+ */
+export function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
+}
+
+/**
+ * True when the error is Prisma's "record not found" (P2025).
+ *
+ * Cursor pagination raises it when the cursor row no longer exists; the audit list treats that as
+ * an empty page instead of a crash.
+ */
+export function isRecordNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'P2025'
+  );
+}

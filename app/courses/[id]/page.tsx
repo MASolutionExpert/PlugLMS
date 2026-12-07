@@ -52,6 +52,8 @@ interface JoinLink {
   fullName: string;
   link: string;
   usedAt: string | null;
+  expiresAt: string | null;
+  status: 'active' | 'expired' | 'used';
 }
 
 const fmt = (value: string | null) => (value ? dayjs(value).format('YYYY/MM/DD HH:mm') : '—');
@@ -72,6 +74,7 @@ export default function CoursePage() {
   const [importing, setImporting] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
   const [savingStatus, setSavingStatus] = useState(false);
+  const [rotating, setRotating] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!courseId) return;
@@ -163,7 +166,23 @@ export default function CoursePage() {
     }
   };
 
-  const linkByPhone = new Map(links.map((link) => [link.phone, link.link]));
+  const rotateLink = async (phone: string) => {
+    setRotating(phone);
+    try {
+      await api.post(`/api/courses/${courseId}/links`, { phone });
+      message.success('لینک جدید صادر شد');
+      await load();
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'صدور لینک جدید ناموفق بود'));
+    } finally {
+      setRotating(null);
+    }
+  };
+
+  // The links endpoint reports the phone in display format (09xxxxxxxxx) while the participant list
+  // carries the stored format (9xxxxxxxxx): compare them without the leading zero.
+  const phoneKey = (value: string) => value.replace(/^0+/, '');
+  const linkByPhone = new Map(links.map((link) => [phoneKey(link.phone), link]));
 
   const columns = [
     { title: '#', dataIndex: 'userId', width: 60 },
@@ -173,14 +192,30 @@ export default function CoursePage() {
       title: 'لینک ورود',
       key: 'link',
       render: (_: unknown, row: Participant) => {
-        const link = linkByPhone.get(row.phone);
+        const link = linkByPhone.get(phoneKey(row.phone));
         if (!link) return <Tag>در حال ساخت</Tag>;
         return (
-          <Space>
-            <LinkOutlined />
-            <Text copyable={{ text: link }} style={{ maxWidth: 260, display: 'inline-block' }} ellipsis>
-              {link}
-            </Text>
+          <Space direction="vertical" size={4}>
+            <Space>
+              <LinkOutlined />
+              <Text copyable={{ text: link.link }} style={{ maxWidth: 240, display: 'inline-block' }} ellipsis>
+                {link.link}
+              </Text>
+              {link.status === 'active' ? <Tag color="green">معتبر</Tag> : null}
+              {link.status === 'expired' ? <Tag color="orange">منقضی</Tag> : null}
+              {link.status === 'used' ? <Tag>استفاده‌شده</Tag> : null}
+            </Space>
+            <Space size={8}>
+              <Text type="secondary">{link.expiresAt ? `انقضا: ${fmt(link.expiresAt)}` : 'انقضا: نامشخص'}</Text>
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={rotating === row.phone}
+                onClick={() => void rotateLink(row.phone)}
+              >
+                لینک جدید
+              </Button>
+            </Space>
           </Space>
         );
       },

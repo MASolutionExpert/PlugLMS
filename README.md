@@ -94,7 +94,7 @@ run or a provisioning script should use:
 ```bash
 sudo bash deploy/install.sh --yes                       # install/repair, no prompts
 sudo bash deploy/install.sh --upgrade                   # pull the tag and recreate
-sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.11
+sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.12
                                                         # upgrade to a specific tag
 sudo bash deploy/install.sh --status                    # what is running right now
 sudo bash deploy/install.sh --menu                      # open the menu explicitly
@@ -142,6 +142,13 @@ old finished exam attempts) is driven by two optional values:
 - `MAINTENANCE_DRY_RUN` — set it to `true` to make the prune only count what it would delete,
   without deleting anything. Run it once to inspect the effect, then set it back to `false`.
 
+A participant join link is a one-time invitation, so its lifetime is configurable:
+
+- `JOIN_LINK_TTL_HOURS` — how long a participant join link stays valid, in hours (default: `72`,
+  allowed range: `1`–`720`). A link stops working at its expiry and can be used only once; when it
+  expires, the operator issues a fresh one from the course page ("لینک جدید"). A malformed value is
+  a hard error: the application refuses to run with it instead of issuing links that never expire.
+
 ## Local development
 
 ```bash
@@ -177,6 +184,9 @@ reconfigured from the database on the next external call.
   `/join/<token>`.
 - The access link is valid **only for the phone number it was issued for**; on entry the phone is
   checked against the token row, then a real PlugNmeet join token is issued.
+- The access link is **one-time and expiring**: it is consumed by the first successful entry, and it
+  stops working at its expiry (`JOIN_LINK_TTL_HOURS`, default 72 hours). The course page shows the
+  state of every link (معتبر / منقضی / استفاده‌شده) and can issue a fresh one ("لینک جدید").
 - The participant dashboard (`/my`) lists the caller's courses and joins the class through the same
   server-side flow.
 

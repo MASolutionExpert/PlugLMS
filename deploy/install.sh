@@ -45,7 +45,7 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.11"
+DEFAULT_TAG="0.2.0-alpha.12"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
@@ -552,6 +552,8 @@ write_fresh_env() {
     # Empty keeps every finished exam attempt forever (the owner decides).
     printf 'EXAM_ATTEMPT_RETENTION_DAYS=\n'
     printf 'MAINTENANCE_DRY_RUN=false\n\n'
+    printf '# Participant join links (one-time, expiring invitations)\n'
+    printf 'JOIN_LINK_TTL_HOURS=72\n\n'
     printf '# Container image\n'
     printf 'IMAGE_TAG=%s\n' "${tag}"
     printf 'GHCR_OWNER=%s\n' "${DEFAULT_GHCR_OWNER}"

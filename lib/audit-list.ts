@@ -6,7 +6,7 @@
  * meta blob leaves the server so a stray value can never reach the admin UI.
  */
 
-import { prisma } from './prisma';
+import { isRecordNotFoundError, prisma } from './prisma';
 
 export type AuditEntry = {
   id: number;
@@ -44,9 +44,16 @@ export function redactMeta(meta: unknown): Record<string, unknown> | null {
 export type AuditPage = { items: AuditEntry[]; nextCursor: number | null };
 
 /**
- * Page through audit entries, newest first. `cursor` is the id of the last row of the previous
- * page (returned as `nextCursor`); Prisma's cursor pagination walks ids downwards because ids are
- * monotonically increasing. `limit` is clamped to 100 so a caller cannot request an unbounded dump.
+ * Page through audit entries, newest first.
+ *
+ * The order is `createdAt desc, id desc`: the id is the tiebreaker for entries written inside the
+ * same millisecond, so the sequence is total and every row appears in exactly one page. The cursor
+ * is the id of the last row of the previous page (returned as `nextCursor`).
+ *
+ * A cursor whose row no longer exists (a stale client cursor, or a pruned row) yields an empty
+ * page instead of an error: the audit view must stay readable.
+ *
+ * `limit` is clamped to 100 so a caller cannot request an unbounded dump.
  */
 export async function listAudit({
   cursor = null,
@@ -58,13 +65,20 @@ export async function listAudit({
   action?: string | null;
 } = {}): Promise<AuditPage> {
   const pageSize = Math.min(Math.max(1, Math.trunc(limit) || 50), 100);
-  const rows = await prisma.auditLog.findMany({
-    where: action ? { action } : undefined,
-    take: pageSize + 1,
-    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-    orderBy: { createdAt: 'desc' },
-    include: { user: { select: { fullName: true } } },
-  });
+
+  let rows;
+  try {
+    rows = await prisma.auditLog.findMany({
+      where: action ? { action } : undefined,
+      take: pageSize + 1,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      include: { user: { select: { fullName: true } } },
+    });
+  } catch (error) {
+    if (isRecordNotFoundError(error)) return { items: [], nextCursor: null };
+    throw error;
+  }
 
   const hasMore = rows.length > pageSize;
   const page = hasMore ? rows.slice(0, pageSize) : rows;

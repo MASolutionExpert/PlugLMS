@@ -216,6 +216,9 @@ model CourseAttendance {
   course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // Exactly one attendance row per participant per course (audit stage 3): the constraint makes a
+  // duplicate attendance impossible, even when PlugNmeet delivers the same event twice.
+  @@unique([courseId, phone])
   @@index([courseId, userId, joinedAt])
   @@index([userId])
   @@map("course_attendance")
