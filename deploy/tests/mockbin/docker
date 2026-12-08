@@ -26,6 +26,25 @@ case "${1:-}" in
     fi
     exit 0
     ;;
+  run)
+    # docker run --rm --entrypoint ls <image> -1 /app/prisma/migrations
+    # The installer reads the migrations of an image to find out whether the
+    # database is ahead of the tag it rolls back to.
+    shift
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --rm) shift ;;
+        --entrypoint) shift 2 ;;
+        *) break ;;
+      esac
+    done
+    if [[ -n "${MOCK_IMAGE_MIGRATIONS_FAIL:-}" ]]; then
+      printf 'Unable to find image locally: %s\n' "${1:-}" >&2
+      exit 1
+    fi
+    printf '%s\n' "${MOCK_IMAGE_MIGRATIONS:-}"
+    exit 0
+    ;;
   network)
     # docker network inspect <name> --format <go template>
     format="${5:-}"

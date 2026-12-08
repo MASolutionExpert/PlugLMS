@@ -11,6 +11,7 @@
 #   4. the tools image pull (and the abort when the tools image is missing)
 #   5. the super-admin password rotation
 #   6. the SMS provider configuration (the console driver needs an explicit opt-in)
+#   7. the mandatory backup, the rollback manifest and the schema-aware rollback
 #
 # Usage: bash deploy/tests/run-installer-tests.sh
 set -uo pipefail
@@ -86,7 +87,9 @@ new_sandbox() {
   export MOCK_PSQL_HBA="${SANDBOX}/pg_hba.conf"
   export MOCK_PSQL_CONF="${SANDBOX}/postgresql.conf"
   export MOCK_LISTEN_ADDRESSES="localhost"
-  unset MOCK_CURL_FILE MOCK_CURL_EXIT MOCK_PULL_FAIL_MATCH
+  unset MOCK_CURL_FILE MOCK_CURL_EXIT MOCK_PULL_FAIL_MATCH MOCK_PG_DUMP_FAIL
+  unset MOCK_IMAGE_MIGRATIONS MOCK_IMAGE_MIGRATIONS_FAIL MOCK_APPLIED_MIGRATIONS
+  unset MOCK_MIGRATIONS_TABLE MOCK_PSQL_FAIL_MATCH MOCK_TARGET_TAG
 
   printf 'local all all trust\n' > "${MOCK_PSQL_HBA}"
   printf '# PostgreSQL configuration\nport = 5432\n' > "${MOCK_PSQL_CONF}"
@@ -103,7 +106,7 @@ JWT_REFRESH_SECRET=9a8b7c6d5e4f3021223344556677889900112233445566778899001122334
 SETTINGS_ENCRYPTION_KEY=2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809
 OTP_PEPPER=8f4c2a1b9e7d6c5a4b3f2e1d0c9b8a7f
 GHCR_OWNER=masolutionexpert
-IMAGE_TAG=0.2.0-alpha.18
+IMAGE_TAG=0.2.0-alpha.19
 SUPER_ADMIN_USERNAME=admin
 SUPER_ADMIN_PASSWORD=old-plain-password
 ENV
@@ -265,7 +268,7 @@ CASE_FETCH_IMAGE="$(cat <<'EOS'
 set --
 source "${INSTALLER_PATH}"
 GHCR_OWNER="masolutionexpert"
-IMAGE_TAG="0.2.0-alpha.18"
+IMAGE_TAG="0.2.0-alpha.19"
 rc=0
 fetch_image || rc=$?
 printf 'RC=%s\n' "${rc}"
@@ -282,10 +285,10 @@ scenario_tools_image_pull() {
   log_content="$(cat "${MOCK_LOG}")"
   check_zero "both images are pulled" "$(case_value RC)"
   check_contains "the application image is pulled" "${log_content}" \
-    "docker pull ghcr.io/masolutionexpert/pluglms:0.2.0-alpha.18"
+    "docker pull ghcr.io/masolutionexpert/pluglms:0.2.0-alpha.19"
   check_contains "the tools image is pulled" "${log_content}" \
-    "docker pull ghcr.io/masolutionexpert/pluglms-tools:0.2.0-alpha.18"
-  check "the tag is stored in the .env" "$(case_value ENV_TAG)" "0.2.0-alpha.18"
+    "docker pull ghcr.io/masolutionexpert/pluglms-tools:0.2.0-alpha.19"
+  check "the tag is stored in the .env" "$(case_value ENV_TAG)" "0.2.0-alpha.19"
   check "the owner is stored in the .env" "$(case_value ENV_OWNER)" "masolutionexpert"
 
   # A missing tools image must stop the update.
@@ -404,6 +407,205 @@ scenario_sms_configuration() {
 }
 
 # ---------------------------------------------------------------------------
+# 7. the mandatory backup, the rollback manifest and the schema-aware rollback
+# ---------------------------------------------------------------------------
+
+CASE_BACKUP_DUMP="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+rc=0
+do_backup || rc=$?
+printf 'RC=%s\n' "${rc}"
+printf 'FILE=%s\n' "${BACKUP_FILE}"
+EOS
+)"
+
+CASE_BACKUP_FAILED="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+rc=0
+do_backup || rc=$?
+printf 'RC=%s\n' "${rc}"
+EOS
+)"
+
+CASE_MANIFEST_WRITE="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+rc=0
+do_backup || rc=$?
+manifest=""
+if [[ "${rc}" -eq 0 ]]; then
+  manifest="$(write_rollback_manifest "${BACKUP_STAMP}" "${MOCK_TARGET_TAG}" "0.2.0-alpha.20" "${BACKUP_FILE}" "20240101000000_init")" || rc=$?
+fi
+printf 'RC=%s\n' "${rc}"
+printf 'MANIFEST=%s\n' "${manifest}"
+EOS
+)"
+
+CASE_MANIFEST_MISSING_DUMP="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+mkdir -p backups
+write_rollback_manifest "20240101-000000" "${MOCK_TARGET_TAG}" "0.2.0-alpha.20" "backups/gone.sql" "20240101000000_init" >/dev/null
+EOS
+)"
+
+CASE_FIND_MANIFEST="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+rc=0
+manifest="$(find_rollback_manifest "${MOCK_TARGET_TAG}")" || rc=$?
+printf 'RC=%s\n' "${rc}"
+printf 'MANIFEST=%s\n' "${manifest}"
+EOS
+)"
+
+CASE_ROLLBACK_PLAN="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+rc=0
+plan="$(rollback_schema_plan "${MOCK_TARGET_TAG}")" || rc=$?
+printf 'RC=%s\n' "${rc}"
+printf 'PLAN=%s\n' "${plan}"
+EOS
+)"
+
+CASE_UPDATE_MANIFEST="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+# The host steps are not part of this scenario: the backup, the manifest and
+# the tag switch are.
+bootstrap_host() { :; }
+preflight() { :; }
+ensure_database() { return 0; }
+ensure_super_admin_credential() { return 0; }
+wait_for_health() { return 0; }
+TAG_OVERRIDE="0.2.0-alpha.20"
+rc=0
+( do_update ) || rc=$?
+printf 'RC=%s\n' "${rc}"
+EOS
+)"
+
+scenario_rollback_safety() {
+  printf 'mandatory backup, rollback manifest and the schema-aware rollback\n'
+
+  # The backup is restorable and the dump flags are recorded.
+  new_sandbox
+  run_case "${CASE_BACKUP_DUMP}"
+  local log_content dump_file
+  log_content="$(cat "${MOCK_LOG}")"
+  dump_file="${SANDBOX}/$(case_value FILE)"
+  check_zero "the backup succeeds" "$(case_value RC)"
+  check_contains "the dump is restorable" "${log_content}" \
+    "pg_dump --clean --if-exists --no-owner --no-privileges"
+  check "the dump file exists" "$([[ -s "${dump_file}" ]] && printf 'yes' || printf 'no')" "yes"
+
+  # A failing backup leaves no partial dump behind.
+  new_sandbox
+  export MOCK_PG_DUMP_FAIL="1"
+  run_case "${CASE_BACKUP_FAILED}"
+  check_nonzero "a failing dump aborts the backup" "$(case_value RC)"
+  check "no partial dump is kept" \
+    "$(find "${SANDBOX}/backups" -name 'pluglms-*.sql' 2>/dev/null | wc -l | tr -d ' ')" "0"
+  unset MOCK_PG_DUMP_FAIL
+
+  # The update takes the backup and writes the manifest of the change.
+  new_sandbox
+  printf 'SMS_PROVIDER=kavenegar\n' >> "${SANDBOX}/.env"
+  run_case "${CASE_UPDATE_MANIFEST}"
+  check_zero "the update succeeds" "$(case_value RC)"
+  local manifest_content
+  manifest_content="$(cat "${SANDBOX}"/backups/rollback-*.manifest 2>/dev/null || true)"
+  check_contains "the manifest records the previous tag" "${manifest_content}" \
+    "PREVIOUS_IMAGE_TAG=0.2.0-alpha.19"
+  check_contains "the manifest records the target tag" "${manifest_content}" \
+    "TARGET_IMAGE_TAG=0.2.0-alpha.20"
+  check_contains "the manifest records the dump" "${manifest_content}" \
+    "DUMP_FILE=backups/pluglms-"
+  check_contains "the update takes the backup first" "$(cat "${MOCK_LOG}")" \
+    "pg_dump --clean --if-exists --no-owner --no-privileges"
+
+  # The manifest is found again for the tag it describes.
+  new_sandbox
+  export MOCK_TARGET_TAG="0.2.0-alpha.19"
+  run_case "${CASE_MANIFEST_WRITE}"
+  check_zero "the manifest is written" "$(case_value RC)"
+  local written_manifest
+  written_manifest="$(case_value MANIFEST)"
+  check_contains "the manifest names the previous tag" \
+    "$(cat "${SANDBOX}/${written_manifest}")" "PREVIOUS_IMAGE_TAG=0.2.0-alpha.19"
+  run_case "${CASE_FIND_MANIFEST}"
+  check_zero "the manifest is found for the tag" "$(case_value RC)"
+  check "the newest manifest is used" "$(case_value MANIFEST)" "${written_manifest}"
+  export MOCK_TARGET_TAG="0.2.0-alpha.01"
+  run_case "${CASE_FIND_MANIFEST}"
+  check_nonzero "no manifest is found for an unknown tag" "$(case_value RC)"
+
+  # A database that is not ahead of the image needs no restore.
+  new_sandbox
+  export MOCK_TARGET_TAG="0.2.0-alpha.19"
+  export MOCK_APPLIED_MIGRATIONS="20240101000000_init"
+  export MOCK_IMAGE_MIGRATIONS="20240101000000_init
+20240202000000_add_users"
+  run_case "${CASE_ROLLBACK_PLAN}"
+  check_zero "the compatible plan succeeds" "$(case_value RC)"
+  check "the database is not ahead of the image" "$(case_value PLAN)" "compatible"
+
+  # A database that is ahead of the image is restored from the dump of the tag.
+  new_sandbox
+  export MOCK_TARGET_TAG="0.2.0-alpha.19"
+  export MOCK_APPLIED_MIGRATIONS="20240101000000_init
+20240202000000_add_users"
+  export MOCK_IMAGE_MIGRATIONS="20240101000000_init"
+  run_case "${CASE_MANIFEST_WRITE}"
+  local restore_dump_file
+  restore_dump_file="$(sed -n 's/^DUMP_FILE=//p' "${SANDBOX}/$(case_value MANIFEST)")"
+  run_case "${CASE_ROLLBACK_PLAN}"
+  check_zero "the restore plan succeeds" "$(case_value RC)"
+  check "the restore plan names the dump of the tag" "$(case_value PLAN)" "restore:${restore_dump_file}"
+
+  # Without a manifest the rollback is refused.
+  new_sandbox
+  export MOCK_TARGET_TAG="0.2.0-alpha.19"
+  export MOCK_APPLIED_MIGRATIONS="20240101000000_init
+20240202000000_add_users"
+  export MOCK_IMAGE_MIGRATIONS="20240101000000_init"
+  run_case "${CASE_ROLLBACK_PLAN}"
+  check "the rollback without a manifest is refused" "$(case_value RC)" "2"
+  check "no plan is built without a manifest" "$(case_value PLAN)" ""
+
+  # A manifest whose dump is gone is refused as well.
+  new_sandbox
+  export MOCK_TARGET_TAG="0.2.0-alpha.19"
+  export MOCK_APPLIED_MIGRATIONS="20240101000000_init
+20240202000000_add_users"
+  export MOCK_IMAGE_MIGRATIONS="20240101000000_init"
+  run_case "${CASE_MANIFEST_MISSING_DUMP}"
+  run_case "${CASE_ROLLBACK_PLAN}"
+  check "the rollback with a missing dump is refused" "$(case_value RC)" "2"
+
+  # An unknown state is refused too: the rollback never guesses.
+  new_sandbox
+  export MOCK_TARGET_TAG="0.2.0-alpha.19"
+  export MOCK_APPLIED_MIGRATIONS="20240101000000_init"
+  export MOCK_IMAGE_MIGRATIONS="20240101000000_init"
+  export MOCK_PSQL_FAIL_MATCH="_prisma_migrations"
+  run_case "${CASE_ROLLBACK_PLAN}"
+  check "an unknown database state is refused" "$(case_value RC)" "1"
+  unset MOCK_PSQL_FAIL_MATCH
+
+  # An image whose migrations cannot be read is an unknown state as well.
+  new_sandbox
+  export MOCK_TARGET_TAG="0.2.0-alpha.19"
+  export MOCK_APPLIED_MIGRATIONS="20240101000000_init"
+  export MOCK_IMAGE_MIGRATIONS_FAIL="1"
+  run_case "${CASE_ROLLBACK_PLAN}"
+  check "an unreadable image state is refused" "$(case_value RC)" "1"
+}
+
+# ---------------------------------------------------------------------------
 
 printf 'PlugLMS installer harness (mock Docker)\n\n'
 scenario_tag_derivation
@@ -412,6 +614,7 @@ scenario_container_database_url
 scenario_tools_image_pull
 scenario_password_rotation
 scenario_sms_configuration
+scenario_rollback_safety
 
 printf '\n%s passed, %s failed\n' "${PASSED}" "${FAILED}"
 [[ "${FAILED}" -eq 0 ]]

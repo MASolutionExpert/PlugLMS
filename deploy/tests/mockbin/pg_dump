@@ -1,0 +1,22 @@
+#!/bin/bash
+# Mock pg_dump — test infrastructure for deploy/tests/run-installer-tests.sh.
+#
+# Writes a small dump to the standard output, so the installer can restore it.
+# The arguments are recorded, so the harness can check that a dump is
+# restorable (it drops the objects it recreates and carries no owner or
+# privilege statements).
+set -u
+
+if [[ -n "${MOCK_LOG:-}" ]]; then
+  printf 'pg_dump %s\n' "$*" >> "${MOCK_LOG}"
+fi
+
+if [[ -n "${MOCK_PG_DUMP_FAIL:-}" ]]; then
+  printf 'pg_dump: error: connection to the server failed\n' >&2
+  exit 1
+fi
+
+printf -- '-- PostgreSQL database dump\n'
+printf -- 'DROP TABLE IF EXISTS "users" CASCADE;\n'
+printf -- 'CREATE TABLE "users" (id text);\n'
+exit 0

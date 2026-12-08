@@ -37,7 +37,11 @@
 #  Engine and the Compose plugin are installed (idempotently) first, so the
 #  menu is never shown on a host that cannot run the stack yet.
 #  With no flags on a terminal the script opens a menu (install, update,
-#  status, logs, backup, rollback). The flags above drive it non-interactively.
+#  status, logs, backup, restore, rollback). The flags above drive it
+#  non-interactively.
+#  Every update and every rollback takes a database backup first and writes a
+#  manifest, so a failed upgrade can always be undone with the dump that
+#  belongs to the previous image tag.
 #  An explicit update always recreates the stack; re-running with no flags keeps
 #  the existing .env untouched and never rotates live secrets.
 # =============================================================================
@@ -51,7 +55,7 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.18"
+DEFAULT_TAG="0.2.0-alpha.19"
 # The repository the installer asks for the published releases. The image tag
 # of an update is derived from the latest published release; the pinned
 # DEFAULT_TAG is only the fallback when GitHub cannot be reached.
@@ -59,7 +63,7 @@ RELEASE_REPO="MASolutionExpert/PlugLMS"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.6.4"
+INSTALLER_VERSION="1.6.5"
 # The database is a host package, not a container: the application connects to
 # it over the loopback interface, so no database image is ever pulled.
 DB_HOST="127.0.0.1"
@@ -108,9 +112,9 @@ Usage:
 Before the menu appears the script installs everything the stack needs:
 Docker Engine, the Compose v2 plugin, curl, gnupg, jq, openssl, tar and gzip.
 
-The menu offers install, update, status, logs, backup and rollback. An explicit
-update always recreates the stack; re-running without flags keeps the existing
-.env untouched and never rotates live secrets.
+The menu offers install, update, status, logs, backup, restore and rollback. An
+explicit update always recreates the stack; re-running without flags keeps the
+existing .env untouched and never rotates live secrets.
 USAGE
 }
 
@@ -1006,15 +1010,20 @@ wait_for_postgres() {
   return 1
 }
 
-# Runs a SQL file as the PostgreSQL superuser.
+# Runs a SQL file as the PostgreSQL superuser. The database is optional: the
+# superuser connects to the default database when it is not given.
 psql_as_postgres() {
-  local file="$1" rc=0
+  local file="$1" db="${2:-}" rc=0
+  local db_args=()
+  [[ -n "${db}" ]] && db_args=(-d "${db}")
+  local db_arg=""
+  [[ -n "${db}" ]] && db_arg="-d ${db}"
   if [[ "$(id -un)" == "postgres" ]]; then
-    psql -v ON_ERROR_STOP=1 -t -A -f "${file}" || rc=$?
+    psql -v ON_ERROR_STOP=1 -t -A ${db_args[@]+"${db_args[@]}"} -f "${file}" || rc=$?
   elif have runuser && id postgres >/dev/null 2>&1; then
-    runuser -u postgres -- psql -v ON_ERROR_STOP=1 -t -A -f "${file}" || rc=$?
+    runuser -u postgres -- psql -v ON_ERROR_STOP=1 -t -A ${db_args[@]+"${db_args[@]}"} -f "${file}" || rc=$?
   elif have su && id postgres >/dev/null 2>&1; then
-    su postgres -s /bin/sh -c "psql -v ON_ERROR_STOP=1 -t -A -f '${file}'" || rc=$?
+    su postgres -s /bin/sh -c "psql -v ON_ERROR_STOP=1 -t -A ${db_arg} -f '${file}'" || rc=$?
   else
     err "cannot run PostgreSQL commands as the postgres user"
     return 1
@@ -1024,11 +1033,11 @@ psql_as_postgres() {
 
 # Runs one SQL statement as the PostgreSQL superuser and prints its output.
 psql_query_as_postgres() {
-  local sql="$1" file rc=0 out=""
+  local sql="$1" db="${2:-}" file rc=0 out=""
   file="$(mktemp /tmp/pluglms-pgq-XXXXXX.sql)"
   chmod 644 "${file}"
   printf '%s\n' "${sql}" > "${file}"
-  out="$(psql_as_postgres "${file}")" || rc=$?
+  out="$(psql_as_postgres "${file}" "${db}")" || rc=$?
   rm -f "${file}"
   [[ "${rc}" -eq 0 ]] || return "${rc}"
   printf '%s' "${out}"
@@ -1541,13 +1550,14 @@ service_container_state() {
 }
 
 
-fetch_image() {
-  step "Pulling the release image"
-  local owner repo tools_repo tag tag_lc
+# Pulls the application and the tools image of a tag. The .env is not touched:
+# the rollback pulls the target image before it restores the database, and the
+# tag may only change when the restore succeeded.
+pull_release_images() {
+  local tag="${1:-${IMAGE_TAG:-${DEFAULT_TAG}}}" owner repo tools_repo tag_lc
   owner="$(lowercase "${GHCR_OWNER:-${DEFAULT_GHCR_OWNER}}")"
   repo="ghcr.io/${owner}/pluglms"
   tools_repo="ghcr.io/${owner}/pluglms-tools"
-  tag="${IMAGE_TAG:-${DEFAULT_TAG}}"
   tag_lc="$(lowercase "${tag}")"
   info "image: ${repo}:${tag}"
   if ! docker pull "${repo}:${tag}"; then
@@ -1569,7 +1579,7 @@ fetch_image() {
     fi
   fi
   ok "pulled ${repo}:${tag}"
-  sync_image_env "${owner}" "${tag}"
+  RESOLVED_IMAGE_TAG="${tag}"
   # The migrations and the seed run in the tools image, so it is pulled as
   # well: a stack that cannot migrate must not start.
   info "image: ${tools_repo}:${tag}"
@@ -1579,6 +1589,14 @@ fetch_image() {
     return 1
   fi
   ok "pulled ${tools_repo}:${tag}"
+  return 0
+}
+
+fetch_image() {
+  step "Pulling the release image"
+  local tag="${IMAGE_TAG:-${DEFAULT_TAG}}"
+  pull_release_images "${tag}" || return 1
+  sync_image_env "$(lowercase "${GHCR_OWNER:-${DEFAULT_GHCR_OWNER}}")" "${RESOLVED_IMAGE_TAG:-${tag}}"
 }
 
 start_stack() {
@@ -1711,9 +1729,189 @@ print_summary() {
 }
 
 # ---------------------------------------------------------------------------
-# menu actions
+# backups, rollback manifests and the schema-aware rollback
 # ---------------------------------------------------------------------------
 BACKUP_DIR="backups"
+# The dump and the stamp of the backup that was taken last. The update writes
+# them into the rollback manifest, so the rollback finds the dump that belongs
+# to the image tag it returns to.
+BACKUP_FILE=""
+BACKUP_STAMP=""
+# The tag the images were actually pulled with. The release tags are published
+# in lowercase, so a mixed-case tag in an older .env is normalized on the pull.
+RESOLVED_IMAGE_TAG=""
+
+# The path of the dump of a backup stamp.
+backup_dump_path() {
+  printf '%s/pluglms-%s.sql' "${BACKUP_DIR}" "$1"
+}
+
+# A unique stamp for a backup: two backups in the same second must not
+# overwrite each other.
+backup_stamp() {
+  local stamp candidate n=1
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  candidate="${stamp}"
+  while [[ -e "$(backup_dump_path "${candidate}")" || -e "${BACKUP_DIR}/rollback-${candidate}.manifest" ]]; do
+    candidate="${stamp}-${n}"
+    n=$((n + 1))
+  done
+  printf '%s' "${candidate}"
+}
+
+# The migrations the database has finished. An empty result means the database
+# has no migration history yet; a failure means the state is unknown and the
+# rollback refuses to guess.
+applied_migrations() {
+  local db table out
+  db="$(env_get POSTGRES_DB)"; db="${db:-pluglms}"
+  table="$(psql_query_as_postgres "SELECT to_regclass('public._prisma_migrations');" "${db}" 2>/dev/null | tr -d '[:space:]')" || return 1
+  [[ -n "${table}" ]] || return 0
+  out="$(psql_query_as_postgres "SELECT migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name;" "${db}" 2>/dev/null)" || return 1
+  printf '%s' "${out}"
+}
+
+# The migrations the tools image of a tag carries. A failure means the state is
+# unknown, so the rollback refuses to guess.
+image_migrations() {
+  local tag="$1" owner repo out
+  owner="$(lowercase "${GHCR_OWNER:-${DEFAULT_GHCR_OWNER}}")"
+  repo="ghcr.io/${owner}/pluglms-tools:${tag}"
+  out="$(docker run --rm --entrypoint ls "${repo}" -1 /app/prisma/migrations 2>/dev/null)" || return 1
+  printf '%s\n' "${out}" | grep -E '^[0-9]+_' || true
+}
+
+# True when every migration the database has finished is also part of the
+# migration set of the image: the database is not ahead of the image.
+migrations_covered() {
+  local applied="$1" known="$2" migration
+  while IFS= read -r migration; do
+    [[ -n "${migration}" ]] || continue
+    printf '%s\n' "${known}" | grep -Fxq "${migration}" || return 1
+  done <<< "${applied}"
+  return 0
+}
+
+# Reads one key of a rollback manifest.
+manifest_value() {
+  local file="$1" key="$2"
+  [[ -f "${file}" ]] || return 1
+  sed -n "s/^${key}=//p" "${file}" | tail -n 1
+}
+
+# Writes the manifest that describes the database as it was before an update.
+# The rollback needs it to find the dump that belongs to the old image tag.
+write_rollback_manifest() {
+  local stamp="$1" previous_tag="$2" target_tag="$3" dump_file="$4" applied="$5"
+  local manifest="${BACKUP_DIR}/rollback-${stamp}.manifest" applied_csv
+  applied_csv="$(printf '%s' "${applied}" | tr '\n' ',' | sed 's/,$//')"
+  {
+    printf 'PREVIOUS_IMAGE_TAG=%s\n' "${previous_tag}"
+    printf 'TARGET_IMAGE_TAG=%s\n' "${target_tag}"
+    printf 'DUMP_FILE=%s\n' "${dump_file}"
+    printf 'APPLIED_MIGRATIONS=%s\n' "${applied_csv}"
+  } > "${manifest}" || { err "the rollback manifest ${manifest} could not be written"; return 1; }
+  printf '%s' "${manifest}"
+}
+
+# The newest manifest that describes the update away from the given tag: the
+# dump it references is the database as it was on that tag.
+find_rollback_manifest() {
+  local target="$1" manifest
+  local manifests=()
+  shopt -s nullglob
+  manifests=("${BACKUP_DIR}"/rollback-*.manifest)
+  shopt -u nullglob
+  local i
+  for (( i = ${#manifests[@]} - 1; i >= 0; i-- )); do
+    manifest="${manifests[$i]}"
+    if [[ "$(manifest_value "${manifest}" PREVIOUS_IMAGE_TAG)" == "${target}" ]]; then
+      printf '%s' "${manifest}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Restores a dump into the application database. The dump carries no owner and
+# no privilege statements, so it is restored with the application role: the
+# objects keep their owner.
+restore_dump() {
+  local dump="$1" host port db_user db_pass db_name
+  [[ -f "${dump}" ]] || { err "the backup file ${dump} does not exist"; return 1; }
+  if ! have psql; then
+    err "psql is not installed on this host; install the PostgreSQL client tools first"
+    return 1
+  fi
+  parse_database_url "$(env_get DATABASE_URL)"
+  host="${DB_URL_HOST:-${DB_HOST}}"
+  port="${DB_URL_PORT:-${DB_PORT}}"
+  db_user="${DB_URL_USER:-pluglms}"
+  db_pass="${DB_URL_PASSWORD:-$(env_get POSTGRES_PASSWORD)}"
+  db_name="${DB_URL_NAME:-pluglms}"
+  if ! pg_isready -h "${host}" -p "${port}" -q >/dev/null 2>&1; then
+    err "the PostgreSQL server on ${host}:${port} is not accepting connections; nothing was restored"
+    return 1
+  fi
+  # The application must not write while the schema is replaced.
+  COMPOSE_PROJECT_NAME=pluglms compose stop app >/dev/null 2>&1 || true
+  if PGPASSWORD="${db_pass}" psql -v ON_ERROR_STOP=1 -h "${host}" -p "${port}" -U "${db_user}" -d "${db_name}" -f "${dump}"; then
+    ok "the database was restored from ${dump}"
+    return 0
+  fi
+  err "the restore from ${dump} failed; the database may be in a partial state (the backup taken before the restore is still available)"
+  return 1
+}
+
+# The rollback plan for a target tag:
+#   compatible       the database has no migration the target image lacks
+#   restore:<dump>   the database is ahead: it has to be restored first
+# Exit code 1 means the state of the database or of the image is unknown, exit
+# code 2 means that no usable dump exists: both refuse the rollback.
+rollback_schema_plan() {
+  local target="$1" applied known manifest dump
+  if ! applied="$(applied_migrations)"; then
+    err "the applied migrations could not be read; the rollback state is unknown"
+    return 1
+  fi
+  if ! known="$(image_migrations "${target}")"; then
+    err "the migrations of the image ${target} could not be read; the rollback state is unknown"
+    return 1
+  fi
+  if migrations_covered "${applied}" "${known}"; then
+    printf 'compatible'
+    return 0
+  fi
+  if ! manifest="$(find_rollback_manifest "${target}")"; then
+    err "the database is ahead of ${target} and no rollback manifest for that tag exists in ${BACKUP_DIR}"
+    return 2
+  fi
+  dump="$(manifest_value "${manifest}" DUMP_FILE)"
+  if [[ -z "${dump}" || ! -f "${dump}" ]]; then
+    err "the rollback manifest ${manifest} references the dump '${dump:-unknown}', which does not exist"
+    return 2
+  fi
+  printf 'restore:%s' "${dump}"
+  return 0
+}
+
+# The dumps of the backup directory, newest first.
+list_backup_dumps() {
+  local dump
+  local dumps=()
+  shopt -s nullglob
+  dumps=("${BACKUP_DIR}"/pluglms-*.sql)
+  shopt -u nullglob
+  local i
+  for (( i = ${#dumps[@]} - 1; i >= 0; i-- )); do
+    dump="${dumps[$i]}"
+    printf '%s\n' "${dump}"
+  done
+}
+
+# ---------------------------------------------------------------------------
+# menu actions
+# ---------------------------------------------------------------------------
 
 do_install() {
   bootstrap_host
@@ -1766,16 +1964,21 @@ do_update() {
   # An .env written by an older installer selects the console driver, which the
   # new image refuses on a production server: the operator has to decide here.
   ensure_sms_configuration || die "the SMS provider configuration in ${ENV_FILE} is not usable; set SMS_PROVIDER=kavenegar (or console with ALLOW_CONSOLE_SMS=true) and run the installer again"
-  # A failed backup aborts the update: the stack is not touched without a
-  # recoverable copy of the database.
-  if confirm "Back up the database before updating?" "yes"; then
-    do_backup || die "the database backup failed; the update was aborted and nothing was changed"
-  fi
+  # The backup is mandatory: the update is refused without a recoverable copy
+  # of the database, and a failed backup leaves the stack untouched.
+  do_backup || die "the database backup failed; the update was aborted and nothing was changed"
   if [[ "${IMAGE_TAG}" == "${current}" ]]; then
     note "the configured tag is already ${IMAGE_TAG}; recreating it anyway"
   fi
   ensure_database || die "PostgreSQL could not be prepared on this host"
   fetch_image || die "could not pull the release image; adjust IMAGE_TAG or --image-tag and try again"
+  # The manifest describes the database as it was before this update: the
+  # rollback finds the dump that belongs to the old tag through it.
+  local manifest applied
+  applied="$(applied_migrations || true)"
+  manifest="$(write_rollback_manifest "${BACKUP_STAMP}" "${current}" "${IMAGE_TAG}" "${BACKUP_FILE}" "${applied}")" \
+    || die "the rollback manifest could not be written; the update was aborted and nothing was changed"
+  ok "rollback manifest written to ${manifest}"
   ensure_super_admin_credential || die "the super-admin password could not be stored encrypted"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the update"
@@ -1799,10 +2002,10 @@ do_logs() {
 do_backup() {
   step "Backing up the database"
   detect_compose || return 1
-  mkdir -p "${BACKUP_DIR}"
+  mkdir -p "${BACKUP_DIR}" || { err "the backup directory ${BACKUP_DIR} could not be created"; return 1; }
   local stamp out host port db_user db_pass db_name
-  stamp="$(date +%Y%m%d-%H%M%S)"
-  out="${BACKUP_DIR}/pluglms-${stamp}.sql"
+  stamp="$(backup_stamp)"
+  out="$(backup_dump_path "${stamp}")"
   parse_database_url "$(env_get DATABASE_URL)"
   host="${DB_URL_HOST:-${DB_HOST}}"
   port="${DB_URL_PORT:-${DB_PORT}}"
@@ -1817,7 +2020,13 @@ do_backup() {
     err "the PostgreSQL server on ${host}:${port} is not accepting connections; nothing to back up"
     return 1
   fi
-  if PGPASSWORD="${db_pass}" pg_dump -h "${host}" -p "${port}" -U "${db_user}" -d "${db_name}" > "${out}"; then
+  # The dump is restorable: it drops the objects it recreates and it carries
+  # no owner and no privilege statements, so it can be restored with another
+  # role.
+  if PGPASSWORD="${db_pass}" pg_dump --clean --if-exists --no-owner --no-privileges \
+       -h "${host}" -p "${port}" -U "${db_user}" -d "${db_name}" > "${out}"; then
+    BACKUP_FILE="${out}"
+    BACKUP_STAMP="${stamp}"
     ok "database written to ${out}"
     return 0
   fi
@@ -1828,8 +2037,8 @@ do_backup() {
 
 do_rollback() {
   step "Rolling back to a previous image tag"
-  warn "this reverts the running container; no schema downgrade is attempted"
-  local current target
+  warn "this reverts the running container and restores the database when the schema is ahead"
+  local current target plan dump
   current="$(env_get IMAGE_TAG)"
   if ! interactive; then
     err "rollback needs an interactive terminal to choose the target tag"
@@ -1842,13 +2051,9 @@ do_rollback() {
     note "rollback cancelled"
     return 0
   fi
-  # A failed backup aborts the rollback: the stack is not touched without a
-  # recoverable copy of the database.
-  if confirm "Back up the database before rolling back?" "yes"; then
-    do_backup || die "the database backup failed; the rollback was aborted and nothing was changed"
-  fi
-  env_set IMAGE_TAG "${target}"
-  IMAGE_TAG="${target}"
+  # The backup is mandatory: the rollback is refused without a recoverable copy
+  # of the database, and a failed backup leaves the stack untouched.
+  do_backup || die "the database backup failed; the rollback was aborted and nothing was changed"
   # The compose file requires the origin and the pepper, even for an older image.
   APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
   ensure_runtime_config
@@ -1856,10 +2061,79 @@ do_rollback() {
   normalize_database_target
   ensure_container_database_url || die "the database URL for the containers could not be prepared"
   ensure_database || die "PostgreSQL could not be prepared on this host"
-  fetch_image || die "could not pull the target image"
+  # The target image is pulled before the database is touched, but the .env
+  # keeps the current tag until the restore succeeded.
+  pull_release_images "${target}" || die "could not pull the target image"
+  target="${RESOLVED_IMAGE_TAG:-${target}}"
+  # The rollback is schema aware: a database that has migrations the target
+  # image does not know is restored from the dump of that tag first.
+  plan="$(rollback_schema_plan "${target}")"
+  local plan_rc=$?
+  case "${plan_rc}" in
+    0) ;;
+    1) die "the rollback state is unknown; nothing was changed" ;;
+    2) die "the rollback was refused: no usable database dump for ${target} exists; nothing was changed" ;;
+    *) die "the rollback plan could not be built; nothing was changed" ;;
+  esac
+  if [[ "${plan}" == restore:* ]]; then
+    dump="${plan#restore:}"
+    note "the database is ahead of ${target}; it is restored from ${dump}"
+    restore_dump "${dump}" || die "the database could not be restored; the rollback was aborted and the containers were not changed"
+  else
+    ok "the database has no migration that ${target} lacks; no restore is needed"
+  fi
+  env_set IMAGE_TAG "${target}"
+  IMAGE_TAG="${target}"
   COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
   wait_for_health || die "the application did not become healthy after the rollback"
   ok "rolled back to ${target}"
+}
+
+do_restore() {
+  step "Restoring the database from a backup"
+  detect_compose || return 1
+  mkdir -p "${BACKUP_DIR}" || { err "the backup directory ${BACKUP_DIR} could not be created"; return 1; }
+  local dumps=() dump choice index=0
+  while IFS= read -r dump; do
+    [[ -n "${dump}" ]] && dumps+=("${dump}")
+  done < <(list_backup_dumps)
+  if [[ "${#dumps[@]}" -eq 0 ]]; then
+    err "no database backup was found in ${BACKUP_DIR}"
+    return 1
+  fi
+  printf ' Available backups:\n'
+  local i=1
+  for dump in "${dumps[@]}"; do
+    printf '  %d) %s\n' "${i}" "${dump}"
+    i=$((i + 1))
+  done
+  if interactive; then
+    prompt choice "Backup to restore (number)" "1"
+  else
+    choice="1"
+  fi
+  [[ -n "${choice}" ]] || choice="1"
+  if [[ "${choice}" =~ ^[0-9]+$ ]]; then
+    index="${choice}"
+    if [[ "${index}" -lt 1 || "${index}" -gt "${#dumps[@]}" ]]; then
+      err "there is no backup number ${index}"
+      return 1
+    fi
+    dump="${dumps[$((index - 1))]}"
+  elif [[ -f "${choice}" ]]; then
+    dump="${choice}"
+  else
+    err "'${choice}' is neither a backup number nor an existing backup file"
+    return 1
+  fi
+  if ! confirm "Restore the database from ${dump}? The current database is overwritten." "no"; then
+    note "restore cancelled"
+    return 0
+  fi
+  restore_dump "${dump}" || { err "the database was not restored"; return 1; }
+  COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || { err "the containers could not be recreated after the restore"; return 1; }
+  wait_for_health || { err "the application did not become healthy after the restore"; return 1; }
+  ok "the database was restored from ${dump}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1887,6 +2161,7 @@ print_menu() {
   printf '  5) Back up the database\n'
   printf '  6) Roll back to a previous image tag\n'
   printf '  7) Rotate the super-admin password\n'
+  printf '  8) Restore the database from a backup\n'
   printf '  q) Quit\n'
 }
 
@@ -1911,6 +2186,7 @@ menu_loop() {
       5) do_backup ;;
       6) do_rollback ;;
       7) do_rotate_password ;;
+      8) do_restore ;;
       q|Q|"") printf 'bye\n'; return 0 ;;
       *) printf '%s is not a valid option.\n' "${choice}" ;;
     esac
