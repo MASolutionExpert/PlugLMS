@@ -1,24 +1,50 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { verifyRefreshToken, sha256 } from '@/lib/jwt';
+import { inspectRefreshToken, sha256 } from '@/lib/jwt';
+import { AUTH_ERROR_CODES } from '@/lib/auth-codes';
 import { issueTokens } from '@/lib/auth';
 
 /** POST /api/auth/refresh — rotate the refresh token and issue a new pair */
 export async function POST(request: NextRequest) {
-  const { refreshToken } = await request.json();
+  const body = await request.json().catch(() => null);
+  const refreshToken = typeof body?.refreshToken === 'string' ? body.refreshToken : '';
 
-  const payload = verifyRefreshToken(refreshToken);
-  if (!payload) return NextResponse.json({ error: 'توکن تازه‌سازی نامعتبر است' }, { status: 401 });
+  const inspection = inspectRefreshToken(refreshToken);
+  if (!inspection.ok) {
+    if (inspection.reason === 'expired') {
+      return NextResponse.json(
+        { error: 'توکن تازه‌سازی منقضی شده است', code: AUTH_ERROR_CODES.TOKEN_EXPIRED },
+        { status: 401 },
+      );
+    }
+    return NextResponse.json(
+      { error: 'توکن تازه‌سازی نامعتبر است', code: AUTH_ERROR_CODES.UNAUTHORIZED },
+      { status: 401 },
+    );
+  }
+  const payload = inspection.payload;
 
   const tokenHash = sha256(refreshToken);
   const stored = await prisma.refreshToken.findUnique({ where: { tokenHash } });
-  if (!stored || stored.revokedAt || stored.expiresAt.getTime() < Date.now()) {
-    return NextResponse.json({ error: 'توکن تازه‌سازی منقضی یا لغو شده است' }, { status: 401 });
+  if (!stored || stored.revokedAt) {
+    return NextResponse.json(
+      { error: 'توکن تازه‌سازی لغو شده است', code: AUTH_ERROR_CODES.UNAUTHORIZED },
+      { status: 401 },
+    );
+  }
+  if (stored.expiresAt.getTime() < Date.now()) {
+    return NextResponse.json(
+      { error: 'توکن تازه‌سازی منقضی شده است', code: AUTH_ERROR_CODES.TOKEN_EXPIRED },
+      { status: 401 },
+    );
   }
 
   const user = await prisma.user.findUnique({ where: { id: payload.sub } });
   if (!user || !user.isActive) {
-    return NextResponse.json({ error: 'حساب فعال نیست' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'حساب فعال نیست', code: AUTH_ERROR_CODES.ACCOUNT_INACTIVE },
+      { status: 401 },
+    );
   }
 
   // Rotation: revoke the old token before issuing a new one.

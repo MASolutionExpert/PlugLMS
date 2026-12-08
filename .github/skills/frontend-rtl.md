@@ -1,6 +1,6 @@
 # Skill: frontend-rtl
 
-**Scope:** every change under `app/` pages and `components/`. Next.js App Router + React 18 + Ant
+**Scope:** every change under `app/` pages and `components/`. Next.js App Router + React 19 + Ant
 Design 5, fully **Persian / RTL**. Implements charter section 9 (the product UI language).
 
 ## This is the Persian zone

@@ -29,7 +29,7 @@ project owner and cannot be changed without their approval.
 - **Database is PostgreSQL only.** No other ORM or engine, and no other database, may replace it.
 - **The system is a single Next.js monolith.** Front-end and back-end are the *same* TypeScript
   application — there is no separate API server and no workspace/packages split:
-  - **Framework:** Next.js 15 (App Router), React 18, Ant Design 5, TypeScript (strict).
+  - **Framework:** Next.js 16 (App Router), React 19, Ant Design 5, TypeScript (strict).
   - **Back-end:** Next.js route handlers under `app/api/**/route.ts`; shared server code (Prisma,
     JWT, guards, SMS, PlugNmeet, settings) lives in `lib/`.
   - **Front-end:** pages and layouts under `app/` (Persian, RTL), reusable client components in

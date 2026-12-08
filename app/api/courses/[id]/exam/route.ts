@@ -30,7 +30,6 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       durationSeconds: parsed.data.durationSeconds ?? undefined,
       maximumScore: parsed.data.maximumScore ?? undefined,
       attemptLimit: parsed.data.attemptLimit ?? undefined,
-      timeLimitSeconds: parsed.data.timeLimitSeconds ?? undefined,
       shuffleQuestions: parsed.data.shuffleQuestions ?? undefined,
     },
   });
@@ -96,7 +95,6 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       durationSeconds: parsed.data.durationSeconds,
       maximumScore: parsed.data.maximumScore,
       attemptLimit: parsed.data.attemptLimit,
-      timeLimitSeconds: parsed.data.timeLimitSeconds,
       shuffleQuestions: parsed.data.shuffleQuestions,
     },
   });

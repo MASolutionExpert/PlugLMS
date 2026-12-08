@@ -3,8 +3,8 @@
 An organizational learning management system (LMS) with [PlugNmeet](https://www.plugnmeet.org)
 webinars, SMS OTP login, and full access control (RBAC).
 
-- **Stack:** a single **Next.js 15 (App Router) monolith** + Prisma + PostgreSQL
-- **UI:** React + Ant Design, **Persian / RTL**
+- **Stack:** a single **Next.js 16 (App Router) monolith** + Prisma + PostgreSQL
+- **UI:** React 19 + Ant Design 5, **Persian / RTL**
 - **One process, one container:** the Next.js app serves both the UI (`app/`) and the API
   (`app/api/`)
 - **Webinar:** PlugNmeet engine (server-to-server via API-KEY + HMAC-SHA256 signature)
@@ -95,7 +95,7 @@ run or a provisioning script should use:
 ```bash
 sudo bash deploy/install.sh --yes                       # install/repair, no prompts
 sudo bash deploy/install.sh --upgrade                   # pull the tag and recreate
-sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.16
+sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.17
                                                         # upgrade to a specific tag
 sudo bash deploy/install.sh --rotate-admin-password     # rotate the super-admin password
 sudo bash deploy/install.sh --status                    # what is running right now
@@ -149,8 +149,11 @@ falling back to a guess:
   still waiting to be verified.
 
 The container's housekeeping job (prune of expired OTP codes, expired/revoked refresh tokens and
-old finished exam attempts) is driven by two optional values:
+old finished exam attempts) is driven by three optional values:
 
+- `MAINTENANCE_ENABLED` — `true` (the default, and the value when it is unset) runs the
+  housekeeping job; `false` disables it completely. Only these two values are accepted: any
+  other value is a hard error and the application refuses to start instead of guessing.
 - `EXAM_ATTEMPT_RETENTION_DAYS` — how many days a **finished** exam attempt is kept. It is empty by
   default, which keeps every attempt forever: the retention window is the owner's decision.
 - `MAINTENANCE_DRY_RUN` — set it to `true` to make the prune only count what it would delete,

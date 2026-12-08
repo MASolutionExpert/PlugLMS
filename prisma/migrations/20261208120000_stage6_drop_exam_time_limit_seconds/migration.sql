@@ -1,0 +1,11 @@
+-- Stage 6 (owner approved): drop the unused per-question time budget.
+--
+-- exams.time_limit_seconds duplicated exams.duration_seconds and was never enforced:
+-- an attempt has one deadline (started_at + duration_seconds), there is no per-question
+-- timer in the UI, and the column was never read by the attempt logic. It was persisted
+-- and exposed in the API without any effect, so every value in it is meaningless.
+--
+-- Forward plan: if a per-question timer is ever wanted, it comes back as a NEW column
+-- added by a NEW migration (never by restoring this one), together with the server-side
+-- enforcement it needs. This migration is a one-way step and is not reverted.
+ALTER TABLE "exams" DROP COLUMN "time_limit_seconds";

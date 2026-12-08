@@ -1,6 +1,9 @@
+import jwt from 'jsonwebtoken';
 import {
   JwtSecretConfigError,
   assertJwtSecretsConfigured,
+  inspectAccessToken,
+  inspectRefreshToken,
   signAccessToken,
   signRefreshToken,
   verifyAccessToken,
@@ -92,5 +95,61 @@ describe('JWT tokens with configured secrets', () => {
   it('reports a missing secret when verifying a token', () => {
     setSecret('JWT_ACCESS_SECRET', undefined);
     expect(() => verifyAccessToken('anything')).toThrow(JwtSecretConfigError);
+  });
+});
+
+describe('Token inspection', () => {
+  beforeEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+    process.env.JWT_ACCESS_SECRET = 'access-secret-for-tests-0123456789';
+    process.env.JWT_REFRESH_SECRET = 'refresh-secret-for-tests-012345678';
+  });
+
+  afterAll(() => {
+    process.env = ORIGINAL_ENV;
+  });
+
+  it('reports an expired access token as expired', () => {
+    const token = jwt.sign(
+      { sub: 7, phone: '09120000000', roles: [], permissions: [] },
+      process.env.JWT_ACCESS_SECRET as string,
+      { expiresIn: -10 },
+    );
+    const result = inspectAccessToken(token);
+    if (result.ok) throw new Error('the expired token was accepted');
+    expect(result.reason).toBe('expired');
+  });
+
+  it('reports an access token signed with another secret as invalid', () => {
+    const token = jwt.sign(
+      { sub: 7, phone: '09120000000', roles: [], permissions: [] },
+      'a-different-access-secret-0123456789',
+      { expiresIn: 60 },
+    );
+    const result = inspectAccessToken(token);
+    if (result.ok) throw new Error('the foreign token was accepted');
+    expect(result.reason).toBe('invalid');
+  });
+
+  it('reports a garbage token as invalid', () => {
+    const result = inspectAccessToken('not-a-token');
+    if (result.ok) throw new Error('the garbage token was accepted');
+    expect(result.reason).toBe('invalid');
+  });
+
+  it('reports an expired refresh token as expired', () => {
+    const token = jwt.sign({ sub: 7, type: 'refresh' }, process.env.JWT_REFRESH_SECRET as string, {
+      expiresIn: -10,
+    });
+    const result = inspectRefreshToken(token);
+    if (result.ok) throw new Error('the expired token was accepted');
+    expect(result.reason).toBe('expired');
+  });
+
+  it('reports an access token used as a refresh token as invalid', () => {
+    const token = signAccessToken({ sub: 7, phone: '09120000000', roles: [], permissions: [] });
+    const result = inspectRefreshToken(token);
+    if (result.ok) throw new Error('the access token was accepted as a refresh token');
+    expect(result.reason).toBe('invalid');
   });
 });

@@ -4,9 +4,46 @@
  * returns null so the caller can decide.
  */
 
-import { runMaintenance } from './maintenance';
+import {
+  MaintenanceConfigError,
+  assertMaintenanceConfigured,
+  parseMaintenanceEnabled,
+  runMaintenance,
+} from './maintenance';
 
 const fakePrune = jest.fn();
+
+describe('MAINTENANCE_ENABLED', () => {
+  it('enables the housekeeping job when the flag is unset', () => {
+    expect(parseMaintenanceEnabled({})).toBe(true);
+    expect(parseMaintenanceEnabled({ MAINTENANCE_ENABLED: '  ' })).toBe(true);
+  });
+
+  it('accepts only "true" and "false", in any case', () => {
+    expect(parseMaintenanceEnabled({ MAINTENANCE_ENABLED: 'true' })).toBe(true);
+    expect(parseMaintenanceEnabled({ MAINTENANCE_ENABLED: 'TRUE' })).toBe(true);
+    expect(parseMaintenanceEnabled({ MAINTENANCE_ENABLED: 'false' })).toBe(false);
+    expect(parseMaintenanceEnabled({ MAINTENANCE_ENABLED: ' False ' })).toBe(false);
+  });
+
+  it('refuses any other value instead of guessing', () => {
+    expect(() => parseMaintenanceEnabled({ MAINTENANCE_ENABLED: '0' })).toThrow(MaintenanceConfigError);
+    expect(() => parseMaintenanceEnabled({ MAINTENANCE_ENABLED: 'yes' })).toThrow(
+      /must be "true" or "false"/,
+    );
+  });
+
+  it('refuses to start with an unusable configured value', () => {
+    const original = process.env.MAINTENANCE_ENABLED;
+    process.env.MAINTENANCE_ENABLED = 'maybe';
+    try {
+      expect(() => assertMaintenanceConfigured()).toThrow(MaintenanceConfigError);
+    } finally {
+      if (original === undefined) delete process.env.MAINTENANCE_ENABLED;
+      else process.env.MAINTENANCE_ENABLED = original;
+    }
+  });
+});
 
 describe('runMaintenance', () => {
   beforeEach(() => fakePrune.mockReset());

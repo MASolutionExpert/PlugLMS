@@ -92,6 +92,18 @@ jobs:
             -e SUPER_ADMIN_USERNAME \
             -e SUPER_ADMIN_PASSWORD \
             pluglms-tools:ci
+      # Charter 7.5 / 7.7: the migration set must reproduce the schema exactly. The
+      # diff is taken against the fresh database the migrations were applied to, so an
+      # empty diff proves that a server upgraded from zero ends up with the schema of
+      # prisma/schema.prisma. Prisma 7 reads the datasource from prisma.config.ts.
+      - name: The schema matches the migrations (empty diff)
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_URL \
+            pluglms-tools:ci npx prisma migrate diff \
+            --from-config-datasource \
+            --to-schema prisma/schema.prisma \
+            --exit-code
       - name: The seed is idempotent
         run: |
           output="$(docker run --rm --network host \

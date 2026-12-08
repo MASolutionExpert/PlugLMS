@@ -16,7 +16,7 @@
 #
 #  Minimal `.env` values (normally written by deploy/install.sh):
 #     GHCR_OWNER=masolutionexpert
-#     IMAGE_TAG=0.2.0-alpha.16
+#     IMAGE_TAG=0.2.0-alpha.17
 #     APP_PORT=8080
 #     APP_ORIGIN=https://lms.example.com
 #     DATABASE_URL=postgresql://user:password@127.0.0.1:5432/pluglms?schema=public
@@ -31,7 +31,7 @@ services:
   migrate:
     # One-shot job: migrations + seed. It is never restarted and it exits with
     # a non-zero status when a migration or the seed fails.
-    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms-tools:${IMAGE_TAG:-0.2.0-alpha.16}
+    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms-tools:${IMAGE_TAG:-0.2.0-alpha.17}
     build:
       context: .
       dockerfile: Dockerfile
@@ -56,7 +56,7 @@ services:
     # Single-container deploy: the Next.js app serves both the UI and the API.
     # Docker only accepts lowercase repository paths; deploy/install.sh
     # normalizes GHCR_OWNER in .env before the stack is started.
-    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.16}
+    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.17}
     build:
       context: .
       dockerfile: Dockerfile

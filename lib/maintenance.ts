@@ -5,6 +5,45 @@
  * harness does not need a database.
  */
 
+/**
+ * Raised when MAINTENANCE_ENABLED holds a value the application cannot interpret.
+ *
+ * The flag is a hard configuration value: an unusable one must stop the boot instead
+ * of silently enabling or disabling the housekeeping job.
+ */
+export class MaintenanceConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MaintenanceConfigError';
+  }
+}
+
+/**
+ * Read MAINTENANCE_ENABLED.
+ *
+ * Unset (or empty) means enabled: the housekeeping job is part of a healthy deployment.
+ * Only "true" and "false" are accepted, in any case; every other value is a
+ * configuration error and is reported instead of being guessed.
+ */
+export function parseMaintenanceEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  const raw = (env.MAINTENANCE_ENABLED ?? '').trim();
+  if (!raw) return true;
+  const normalized = raw.toLowerCase();
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  throw new MaintenanceConfigError(
+    `MAINTENANCE_ENABLED must be "true" or "false" (got "${raw}"). Leave it unset to enable the housekeeping job.`,
+  );
+}
+
+/**
+ * Verifies that MAINTENANCE_ENABLED is usable. Called once at server startup so a
+ * misconfigured deployment fails to boot instead of running the wrong behaviour.
+ */
+export function assertMaintenanceConfigured(): void {
+  parseMaintenanceEnabled();
+}
+
 export type PruneStep = () => Promise<{
   otpCodes: number;
   refreshTokens: number;

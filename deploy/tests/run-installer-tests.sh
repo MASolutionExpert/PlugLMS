@@ -102,7 +102,7 @@ JWT_REFRESH_SECRET=9a8b7c6d5e4f3021223344556677889900112233445566778899001122334
 SETTINGS_ENCRYPTION_KEY=2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809
 OTP_PEPPER=8f4c2a1b9e7d6c5a4b3f2e1d0c9b8a7f
 GHCR_OWNER=masolutionexpert
-IMAGE_TAG=0.2.0-alpha.16
+IMAGE_TAG=0.2.0-alpha.17
 SUPER_ADMIN_USERNAME=admin
 SUPER_ADMIN_PASSWORD=old-plain-password
 ENV
@@ -152,17 +152,17 @@ scenario_tag_derivation() {
   cat > "${SANDBOX}/releases.json" <<'JSON'
 [
   { "tag_name": "v0.2.0-alpha.99", "draft": true },
-  { "tag_name": "v0.2.0-alpha.16", "draft": false }
+  { "tag_name": "v0.2.0-alpha.17", "draft": false }
 ]
 JSON
   export MOCK_CURL_FILE="${SANDBOX}/releases.json"
 
   run_case "${CASE_TAG}"
-  check "the published release is used and the draft is skipped" "$(case_value TAG)" "0.2.0-alpha.16"
+  check "the published release is used and the draft is skipped" "$(case_value TAG)" "0.2.0-alpha.17"
 
   build_minimal_path
   CASE_OUTPUT="$(PATH="${MOCK_BIN}:${MINIMAL_BIN}" "${BASH_BIN}" "${SANDBOX}/case.sh" 2>&1)"
-  check "the fallback parser (no jq) returns the same tag" "$(case_value TAG)" "0.2.0-alpha.16"
+  check "the fallback parser (no jq) returns the same tag" "$(case_value TAG)" "0.2.0-alpha.17"
 
   # GitHub cannot be reached: the installer has to fall back to DEFAULT_TAG.
   unset MOCK_CURL_FILE
@@ -264,7 +264,7 @@ CASE_FETCH_IMAGE="$(cat <<'EOS'
 set --
 source "${INSTALLER_PATH}"
 GHCR_OWNER="masolutionexpert"
-IMAGE_TAG="0.2.0-alpha.16"
+IMAGE_TAG="0.2.0-alpha.17"
 rc=0
 fetch_image || rc=$?
 printf 'RC=%s\n' "${rc}"
@@ -281,10 +281,10 @@ scenario_tools_image_pull() {
   log_content="$(cat "${MOCK_LOG}")"
   check_zero "both images are pulled" "$(case_value RC)"
   check_contains "the application image is pulled" "${log_content}" \
-    "docker pull ghcr.io/masolutionexpert/pluglms:0.2.0-alpha.16"
+    "docker pull ghcr.io/masolutionexpert/pluglms:0.2.0-alpha.17"
   check_contains "the tools image is pulled" "${log_content}" \
-    "docker pull ghcr.io/masolutionexpert/pluglms-tools:0.2.0-alpha.16"
-  check "the tag is stored in the .env" "$(case_value ENV_TAG)" "0.2.0-alpha.16"
+    "docker pull ghcr.io/masolutionexpert/pluglms-tools:0.2.0-alpha.17"
+  check "the tag is stored in the .env" "$(case_value ENV_TAG)" "0.2.0-alpha.17"
   check "the owner is stored in the .env" "$(case_value ENV_OWNER)" "masolutionexpert"
 
   # A missing tools image must stop the update.

@@ -125,12 +125,6 @@ export const createExamSchema = z.object({
     .min(1, 'تعداد تلاش باید حداقل ۱ باشد')
     .max(10, 'حداکثر تلاش باید حداکثر ۱۰ باشد')
     .default(1),
-  timeLimitSeconds: z
-    .number()
-    .int('زمان هر پرسش باید عدد صحیح باشد')
-    .min(1, 'زمان هر پرسش باید حداقل ۱ ثانیه باشد')
-    .max(7200, 'زمان هر پرسش باید حداکثر ۷۲۰۰ ثانیه باشد')
-    .default(900),
   shuffleQuestions: z.boolean().default(true),
 });
 
@@ -146,7 +140,6 @@ export const updateExamSchema = z.object({
   durationSeconds: z.number().int().min(60, 'مدت آزمون باید حداقل ۶۰ ثانیه باشد').max(7200).optional(),
   maximumScore: z.number().int().min(1).max(10000).optional(),
   attemptLimit: z.number().int().min(1).max(10).optional(),
-  timeLimitSeconds: z.number().int().min(1).max(7200).optional(),
   shuffleQuestions: z.boolean().optional(),
 });
 

@@ -74,7 +74,6 @@ interface ExamView {
   durationSeconds: number;
   maximumScore: number;
   attemptLimit: number;
-  timeLimitSeconds: number;
   shuffleQuestions: boolean;
   questions: ExamQuestion[];
   archivedQuestions: ExamQuestion[];

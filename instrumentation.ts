@@ -29,13 +29,15 @@ export async function register(): Promise<void> {
   // there is no fallback secret, so the deployment would be unable to authenticate
   // anybody. Failing here makes the misconfiguration obvious instead of silent.
   //
-  // Four settings are checked:
+  // Five settings are checked:
   // - the JWT signing secrets (they mint and validate every session),
   // - APP_ORIGIN (participant join links are built from it; deriving it from request
   //   headers would let a caller choose where the links point),
   // - OTP_PEPPER (the pepper that makes a stored OTP hash unbrute-forceable),
   // - JOIN_LINK_TTL_HOURS (the lifetime of a participant join link; an unusable value would
-  //   break the first import instead of failing here).
+  //   break the first import instead of failing here),
+  // - MAINTENANCE_ENABLED (the housekeeping switch; an unusable value would silently run
+  //   the wrong behaviour instead of failing here).
   if (process.env.NODE_ENV === 'production') {
     const { assertJwtSecretsConfigured } = await import('./lib/jwt');
     assertJwtSecretsConfigured();
@@ -45,14 +47,18 @@ export async function register(): Promise<void> {
     assertOtpPepperConfigured();
     const { assertJoinLinkTtlConfigured } = await import('./lib/join-token');
     assertJoinLinkTtlConfigured();
+    const { assertMaintenanceConfigured } = await import('./lib/maintenance');
+    assertMaintenanceConfigured();
   }
 
-  if (process.env.MAINTENANCE_ENABLED === 'false') return;
+  // The housekeeping flag is read once, here: an unusable value stops the boot instead
+  // of silently enabling or disabling the prune.
+  const { parseMaintenanceEnabled, runMaintenance } = await import('./lib/maintenance');
+  if (!parseMaintenanceEnabled()) return;
 
   const globals = globalThis as MaintenanceGlobals;
   if (globals.__pluglmsMaintenanceTimer) return;
 
-  const { runMaintenance } = await import('./lib/maintenance');
   void runMaintenance('scheduled');
   globals.__pluglmsMaintenanceTimer = setInterval(() => {
     void runMaintenance('scheduled');

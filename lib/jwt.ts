@@ -1,4 +1,4 @@
-import jwt from 'jsonwebtoken';
+import jwt, { TokenExpiredError } from 'jsonwebtoken';
 import { createHash } from 'crypto';
 
 const ACCESS_TTL_SEC = 15 * 60; // 15 minutes
@@ -88,22 +88,49 @@ export function signRefreshToken(userId: number): string {
   return jwt.sign(payload, secret, { expiresIn: REFRESH_TTL_SEC });
 }
 
-export function verifyAccessToken(token: string): AccessTokenPayload | null {
-  const secret = requireSecret('JWT_ACCESS_SECRET');
+/** Why a token could not be used: it ran out, or it was never acceptable. */
+export type TokenFailureReason = 'expired' | 'invalid';
+
+/** The outcome of a token inspection: the payload, or the reason it was refused. */
+export type TokenInspection<T> =
+  | { ok: true; payload: T }
+  | { ok: false; reason: TokenFailureReason };
+
+/**
+ * Verify a token and keep the reason of a failure.
+ *
+ * An expired token is a different situation than an invalid one: the first one can be
+ * rotated with the refresh token, the second one means the session is gone. The API
+ * routes report the difference to the client with a machine-readable code.
+ */
+function inspect<T>(token: string, secret: string): TokenInspection<T> {
   try {
-    return jwt.verify(token, secret) as unknown as AccessTokenPayload;
-  } catch {
-    return null;
+    return { ok: true, payload: jwt.verify(token, secret) as unknown as T };
+  } catch (error) {
+    if (error instanceof TokenExpiredError) return { ok: false, reason: 'expired' };
+    return { ok: false, reason: 'invalid' };
   }
 }
 
+/** Inspect an access token and report why it was refused, if it was. */
+export function inspectAccessToken(token: string): TokenInspection<AccessTokenPayload> {
+  return inspect<AccessTokenPayload>(token, requireSecret('JWT_ACCESS_SECRET'));
+}
+
+/** Inspect a refresh token and report why it was refused, if it was. */
+export function inspectRefreshToken(token: string): TokenInspection<RefreshTokenPayload> {
+  const result = inspect<RefreshTokenPayload>(token, requireSecret('JWT_REFRESH_SECRET'));
+  if (!result.ok) return result;
+  if (result.payload.type !== 'refresh') return { ok: false, reason: 'invalid' };
+  return result;
+}
+
+export function verifyAccessToken(token: string): AccessTokenPayload | null {
+  const result = inspectAccessToken(token);
+  return result.ok ? result.payload : null;
+}
+
 export function verifyRefreshToken(token: string): RefreshTokenPayload | null {
-  const secret = requireSecret('JWT_REFRESH_SECRET');
-  try {
-    const payload = jwt.verify(token, secret) as unknown as RefreshTokenPayload;
-    if (payload.type !== 'refresh') return null;
-    return payload;
-  } catch {
-    return null;
-  }
+  const result = inspectRefreshToken(token);
+  return result.ok ? result.payload : null;
 }

@@ -79,7 +79,6 @@ export interface ExamView {
   durationSeconds: number;
   maximumScore: number;
   attemptLimit: number;
-  timeLimitSeconds: number;
   shuffleQuestions: boolean;
   /** The questions that take part in new attempts (one page). */
   questions: ExamQuestionView[];
@@ -381,7 +380,6 @@ export async function getExamView(
     durationSeconds: exam.durationSeconds,
     maximumScore: exam.maximumScore,
     attemptLimit: exam.attemptLimit,
-    timeLimitSeconds: exam.timeLimitSeconds,
     shuffleQuestions: exam.shuffleQuestions,
     questions: questions.map((question) => questionView(question, true)),
     archivedQuestions: archived.map((question) => questionView(question, true)),

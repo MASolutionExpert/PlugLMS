@@ -99,7 +99,6 @@ beforeEach(() => {
     durationSeconds: 3600,
     maximumScore: 100,
     attemptLimit: 3,
-    timeLimitSeconds: 3600,
     shuffleQuestions: false,
   });
 

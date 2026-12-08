@@ -238,7 +238,6 @@ model Exam {
   durationSeconds   Int       @default(900) @map("duration_seconds")
   maximumScore      Int       @default(100) @map("maximum_score")
   attemptLimit      Int       @default(1) @map("attempt_limit")
-  timeLimitSeconds  Int       @default(900) @map("time_limit_seconds")
   shuffleQuestions  Boolean   @default(true) @map("shuffle_questions")
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
