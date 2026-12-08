@@ -1,17 +1,116 @@
 #!/bin/bash
 # Mock curl — test infrastructure for deploy/tests/run-installer-tests.sh.
 #
-# Returns the canned body in $MOCK_CURL_FILE when it is set, otherwise it
-# fails like an unreachable host (curl -f exit code 22).
+# It serves the files of the repository instead of the network, answers the
+# GitHub API calls with the canned bodies of the test and emulates the health
+# check of the application. A URL that matches $MOCK_CURL_FAIL_MATCH fails
+# like an unreachable host (curl -f exit code 22).
 set -u
 
 if [[ -n "${MOCK_LOG:-}" ]]; then
   printf 'curl %s\n' "$*" >> "${MOCK_LOG}"
 fi
 
-if [[ -n "${MOCK_CURL_FILE:-}" && -f "${MOCK_CURL_FILE}" ]]; then
-  cat "${MOCK_CURL_FILE}"
-  exit 0
+url=""
+out=""
+previous=""
+for argument in "$@"; do
+  case "${previous}" in
+    -o|--output) out="${argument}" ;;
+  esac
+  case "${argument}" in
+    http://*|https://*) url="${argument}" ;;
+  esac
+  previous="${argument}"
+done
+
+path="${url%%\?*}"
+host="${path#*://}"
+host="${host%%/*}"
+rest="${path#*://*/}"
+
+if [[ -n "${MOCK_CURL_FAIL_MATCH:-}" && "${url}" == *"${MOCK_CURL_FAIL_MATCH}"* ]]; then
+  exit "${MOCK_CURL_EXIT:-22}"
 fi
 
-exit "${MOCK_CURL_EXIT:-22}"
+emit() {
+  if [[ -n "${out}" ]]; then
+    cat > "${out}"
+  else
+    cat
+  fi
+}
+
+case "${host}" in
+  raw.githubusercontent.com)
+    # https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>
+    file="${rest#*/}"        # drop <owner>
+    file="${file#*/}"        # drop <repo>
+    file="${file#*/}"        # drop <ref>
+    if [[ -f "${MOCK_REPO_ROOT:-.}/${file}" ]]; then
+      emit < "${MOCK_REPO_ROOT:-.}/${file}"
+      exit 0
+    fi
+    exit 22
+    ;;
+  api.github.com)
+    case "${rest}" in
+      repos/*/releases)
+        # the release list
+        if [[ -n "${MOCK_RELEASES_FILE:-}" && -f "${MOCK_RELEASES_FILE}" ]]; then
+          emit < "${MOCK_RELEASES_FILE}"
+          exit 0
+        fi
+        exit 22
+        ;;
+      repos/*/releases/tags/*)
+        if [[ -n "${MOCK_RELEASE_FILE:-}" && -f "${MOCK_RELEASE_FILE}" ]]; then
+          emit < "${MOCK_RELEASE_FILE}"
+          exit 0
+        fi
+        exit 22
+        ;;
+      repos/*/contents/*)
+        file="${rest#repos/}"
+        file="${file#*/}"
+        file="${file#*/}"
+        file="${file#contents/}"
+        if [[ -f "${MOCK_REPO_ROOT:-.}/${file}" ]]; then
+          emit < "${MOCK_REPO_ROOT:-.}/${file}"
+          exit 0
+        fi
+        exit 22
+        ;;
+    esac
+    exit 22
+    ;;
+  github.com)
+    # the Compose plugin download: the harness never installs it
+    exit 22
+    ;;
+  download.docker.com|mirrors.aliyun.com|mirrors.cloud.tencent.com)
+    # the Docker repository mirrors
+    if [[ -n "${MOCK_DOCKER_MIRROR_OK:-}" ]]; then
+      printf 'mirror-ok\n'
+      exit 0
+    fi
+    exit 22
+    ;;
+  get.docker.com)
+    exit 22
+    ;;
+  ghcr.io)
+    printf '{"errors":[]}\n'
+    exit 0
+    ;;
+  127.0.0.1:*|localhost:*)
+    # the health check of the application
+    if [[ -n "${MOCK_HEALTH_OK:-}" ]]; then
+      printf '{"status":"ok"}\n'
+      exit 0
+    fi
+    exit 22
+    ;;
+esac
+
+exit 22

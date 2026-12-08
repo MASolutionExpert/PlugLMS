@@ -4,11 +4,43 @@
 # It records every call in $MOCK_LOG and answers with the values the test
 # sets, so the installer paths can be exercised without a Docker daemon.
 # It never touches the host: no container is created, no image is pulled.
+#
+# The mock understands the calls the new installer makes:
+#   docker info / version
+#   docker pull <image>
+#   docker run --rm --entrypoint sh <image> -c 'ls ...'   (image migrations)
+#   docker run --rm --network host ... pg_dump ...        (legacy import)
+#   docker compose version
+#   docker compose ... exec -T db {psql|pg_dump|pg_isready}
+#   docker compose ... run --rm -T migrate node ...
+#   docker compose ... {up|ps|logs|down}
 set -u
 
 if [[ -n "${MOCK_LOG:-}" ]]; then
   printf 'docker %s\n' "$*" >> "${MOCK_LOG}"
 fi
+
+# The env file the installer passes to Compose: the mock reads the values the
+# installer stored there (the settings key, the new admin password).
+MOCK_ENV_FILE=""
+for ((i = 1; i <= $#; i++)); do
+  if [[ "${!i}" == "--env-file" ]]; then
+    j=$((i + 1))
+    MOCK_ENV_FILE="${!j:-}"
+  fi
+done
+
+mock_env_value() {
+  local key="$1"
+  [[ -n "${MOCK_ENV_FILE}" && -f "${MOCK_ENV_FILE}" ]] || return 0
+  sed -n "s/^${key}=//p" "${MOCK_ENV_FILE}" | tail -n 1 | sed "s/^'//; s/'$//"
+}
+
+mock_dump() {
+  printf -- '-- PostgreSQL database dump\n'
+  printf -- 'DROP TABLE IF EXISTS "users" CASCADE;\n'
+  printf -- 'CREATE TABLE "users" (id text);\n'
+}
 
 case "${1:-}" in
   info)
@@ -27,79 +59,151 @@ case "${1:-}" in
     exit 0
     ;;
   run)
-    # docker run --rm --entrypoint ls <image> -1 /app/prisma/migrations
-    # The installer reads the migrations of an image to find out whether the
-    # database is ahead of the tag it rolls back to.
     shift
+    entrypoint=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --rm) shift ;;
-        --entrypoint) shift 2 ;;
+        --entrypoint) entrypoint="${2:-}"; shift 2 ;;
+        --network|-e|--env) shift 2 ;;
         *) break ;;
       esac
     done
-    if [[ -n "${MOCK_IMAGE_MIGRATIONS_FAIL:-}" ]]; then
-      printf 'Unable to find image locally: %s\n' "${1:-}" >&2
-      exit 1
+    image="${1:-}"
+    shift || true
+    if [[ "${entrypoint}" == "sh" ]]; then
+      # docker run --rm --entrypoint sh <image> -c 'ls -1 /app/prisma/migrations'
+      if [[ -n "${MOCK_IMAGE_MIGRATIONS_FAIL:-}" ]]; then
+        printf 'Unable to find image locally: %s\n' "${image}" >&2
+        exit 1
+      fi
+      printf '%s\n' "${MOCK_IMAGE_MIGRATIONS:-}"
+      exit 0
     fi
-    printf '%s\n' "${MOCK_IMAGE_MIGRATIONS:-}"
-    exit 0
-    ;;
-  network)
-    # docker network inspect <name> --format <go template>
-    format="${5:-}"
-    case "${format}" in
-      *Gateway*) printf '%s\n' "${MOCK_GATEWAY_IP:-172.17.0.1}" ;;
-      *Subnet*)  printf '%s\n' "${MOCK_BRIDGE_SUBNET:-172.17.0.0/16}" ;;
-      *) : ;;
-    esac
+    # docker run --rm --network host -e PGPASSWORD=... <image> pg_dump ...
+    if [[ "$*" == *pg_dump* ]]; then
+      if [[ -n "${MOCK_PG_DUMP_FAIL:-}" ]]; then
+        printf 'pg_dump: error: connection to the server failed\n' >&2
+        exit 1
+      fi
+      mock_dump
+      exit 0
+    fi
     exit 0
     ;;
   compose)
     shift
-    case "${1:-}" in
+    # Skip the global flags until the sub-command is found.
+    sub=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --project-name|--env-file) shift 2; continue ;;
+        -f|--file) shift 2; continue ;;
+      esac
+      case "$1" in
+        version|up|down|ps|logs|run|exec|config|images|restart|stop|start|rm)
+          sub="$1"; shift; break ;;
+        *) shift ;;
+      esac
+    done
+    case "${sub}" in
       version)
         printf '%s\n' "Docker Compose version v2.32.4"
         exit 0
         ;;
-      run)
-        shift
-        env_var=""
+      exec)
+        # docker compose exec -T db psql ...
+        service=""
         while [[ $# -gt 0 ]]; do
           case "$1" in
-            -e)
-              env_var="${2:-}"
-              shift 2
-              ;;
-            --rm|-T|--no-deps)
-              shift
-              ;;
-            *)
-              break
-              ;;
+            -T) shift; continue ;;
+            -u|--user|-e|--env) shift 2; continue ;;
+            -*) shift; continue ;;
+            *) break ;;
+          esac
+        done
+        service="${1:-}"
+        shift || true
+        command="${1:-}"
+        shift || true
+        if [[ -n "${MOCK_LOG:-}" ]]; then
+          printf 'compose-exec service=%s cmd=%s\n' "${service}" "${command}" >> "${MOCK_LOG}"
+        fi
+        case "${command}" in
+          pg_isready)
+            exit 0
+            ;;
+          pg_dump)
+            if [[ -n "${MOCK_PG_DUMP_FAIL:-}" ]]; then
+              printf 'pg_dump: error: connection to the server failed\n' >&2
+              exit 1
+            fi
+            mock_dump
+            exit 0
+            ;;
+          psql)
+            sql=""
+            restore=0
+            previous=""
+            for argument in "$@"; do
+              case "${previous}" in
+                -c) sql="${argument}" ;;
+                -f)
+                  if [[ "${argument}" == "-" ]]; then
+                    restore=1
+                  else
+                    sql="$(cat "${argument}" 2>/dev/null || true)"
+                  fi
+                  ;;
+              esac
+              previous="${argument}"
+            done
+            if [[ "${sql}" == *"_prisma_migrations"* ]]; then
+              if [[ -n "${MOCK_PSQL_FAIL_MATCH:-}" && "${sql}" == *"${MOCK_PSQL_FAIL_MATCH}"* ]]; then
+                printf 'psql: error: connection to the server was lost\n' >&2
+                exit 1
+              fi
+              printf '%s\n' "${MOCK_APPLIED_MIGRATIONS:-}"
+              exit 0
+            fi
+            if [[ "${sql}" == *to_regclass* ]]; then
+              printf '%s\n' "${MOCK_MIGRATIONS_TABLE-_prisma_migrations}"
+              exit 0
+            fi
+            # A restore streams the dump into psql: record what arrived.
+            if [[ "${restore}" -eq 1 && -n "${MOCK_CAPTURE_STDIN:-}" ]]; then
+              cat >> "${MOCK_CAPTURE_STDIN}"
+            fi
+            exit 0
+            ;;
+          *) exit 0 ;;
+        esac
+        ;;
+      run)
+        # docker compose run --rm -T migrate node scripts/rotate-super-admin-password.js --encrypt-only
+        service=""
+        while [[ $# -gt 0 ]]; do
+          case "$1" in
+            -e|--env) shift 2; continue ;;
+            --rm|-T|--no-deps|--entrypoint) shift; continue ;;
+            -*) shift; continue ;;
+            *) break ;;
           esac
         done
         service="${1:-}"
         shift || true
         if [[ -n "${MOCK_LOG:-}" ]]; then
-          printf 'compose-run service=%s env=%s cmd=%s\n' "${service}" "${env_var}" "$*" >> "${MOCK_LOG}"
+          printf 'compose-run service=%s cmd=%s\n' "${service}" "$*" >> "${MOCK_LOG}"
         fi
-        # Only the one-shot migration job is emulated: it encrypts the
-        # super-admin password with the real credential helper.
         if [[ "${service}" != "migrate" ]]; then
           exit 0
         fi
-        password="${NEW_SUPER_ADMIN_PASSWORD:-}"
+        password="${NEW_SUPER_ADMIN_PASSWORD:-$(mock_env_value NEW_SUPER_ADMIN_PASSWORD)}"
         if [[ -z "${password}" ]]; then
           printf 'NEW_SUPER_ADMIN_PASSWORD is not set\n' >&2
           exit 1
         fi
-        # Docker Compose resolves ${VAR} from the shell environment first and
-        # from the project .env file second; the mock follows the same order.
-        key="${SETTINGS_ENCRYPTION_KEY:-}"
-        if [[ -z "${key}" && -f .env ]]; then
-          key="$(grep -E '^SETTINGS_ENCRYPTION_KEY=' .env | tail -n 1 | cut -d= -f2-)"
-        fi
+        key="${SETTINGS_ENCRYPTION_KEY:-$(mock_env_value SETTINGS_ENCRYPTION_KEY)}"
         if [[ -z "${key}" ]]; then
           printf 'SETTINGS_ENCRYPTION_KEY is not set\n' >&2
           exit 1
@@ -107,7 +211,7 @@ case "${1:-}" in
         SETTINGS_ENCRYPTION_KEY="${key}" NEW_SUPER_ADMIN_PASSWORD="${password}" \
           node "${MOCK_REPO_ROOT:-.}/deploy/tests/encrypt-password.js"
         exit $?
-      ;;
+        ;;
       *)
         exit 0
         ;;

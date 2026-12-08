@@ -1,46 +1,68 @@
 # =============================================================================
-#  PlugLMS — deployment stack
+#  PlugLMS — development stack
 #
-#  Two containers:
+#  Three services:
 #
+#    db      — PostgreSQL 16 in a container. Its data lives in the named volume
+#              `pgdata`. The port is published on the loopback interface only,
+#              so the host tools (Prisma CLI, psql) can reach it.
 #    migrate — a one-shot job. It applies the pending Prisma migrations and the
-#      idempotent seed, then exits. The runtime image never migrates the
-#      database itself.
-#    app — the Next.js standalone server. It starts only after the migrate job
-#      finished successfully (`service_completed_successfully`).
+#              idempotent seed, then exits. The runtime image never migrates the
+#              database itself.
+#    app     — the Next.js standalone server. It starts only after the migrate
+#              job finished successfully (`service_completed_successfully`).
 #
-#  PostgreSQL is not a container: deploy/install.sh installs it on the host as
-#  a package and runs it as a host service. The containers reach it through the
-#  Docker bridge gateway, so the installer publishes `DATABASE_URL_CONTAINER`
-#  (the same database, addressed from inside the container).
+#  The database is reached through the service name `db` inside the network.
+#  The host-side URL (DATABASE_URL) points to 127.0.0.1 and is used by the
+#  tools that run outside Docker.
 #
-#  Minimal `.env` values (normally written by deploy/install.sh):
-#     GHCR_OWNER=masolutionexpert
-#     IMAGE_TAG=0.2.0-alpha.19
-#     APP_PORT=8080
-#     APP_ORIGIN=https://lms.example.com
-#     DATABASE_URL=postgresql://user:password@127.0.0.1:5432/pluglms?schema=public
-#     DATABASE_URL_CONTAINER=postgresql://user:password@172.17.0.1:5432/pluglms?schema=public
-#     JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, SETTINGS_ENCRYPTION_KEY, OTP_PEPPER
-#     SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD_ENCRYPTED
+#  The production stack lives in deploy/compose.yml and is installed by
+#  deploy/install.sh.
 # ─────────────────────────────────────────────────────────────────────────────
 
 name: pluglms
 
 services:
+  db:
+    image: ${POSTGRES_IMAGE:-ghcr.io/masolutionexpert/pluglms-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pluglms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env before starting the stack}
+      POSTGRES_DB: ${POSTGRES_DB:-pluglms}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Published on the loopback interface only: the database is never exposed
+    # to the network.
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - pluglms
+
   migrate:
     # One-shot job: migrations + seed. It is never restarted and it exits with
     # a non-zero status when a migration or the seed fails.
-    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms-tools:${IMAGE_TAG:-0.2.0-alpha.19}
+    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms-tools:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
       target: tools
     init: true
     restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       NODE_ENV: production
-      DATABASE_URL: ${DATABASE_URL_CONTAINER:?DATABASE_URL_CONTAINER must be set in .env before starting the stack}
+      # Inside the network the database is addressed by its service name.
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-pluglms}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env before starting the stack}@db:5432/${POSTGRES_DB:-pluglms}?schema=public"
       # The seed decrypts the super-admin password with this key.
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?SETTINGS_ENCRYPTION_KEY must be set in .env before starting the stack}
       SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME:-superadmin}
@@ -56,7 +78,7 @@ services:
     # Single-container deploy: the Next.js app serves both the UI and the API.
     # Docker only accepts lowercase repository paths; deploy/install.sh
     # normalizes GHCR_OWNER in .env before the stack is started.
-    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-0.2.0-alpha.19}
+    image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -67,10 +89,12 @@ services:
     restart: unless-stopped
     # The app starts only after the migrations and the seed succeeded.
     depends_on:
+      db:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
     # The container is published on the host port; the database port is never
-    # published.
+    # published to the outside.
     ports:
       - "${APP_PORT:-8080}:${APP_PORT:-8080}"
     environment:
@@ -78,7 +102,7 @@ services:
       # The standalone server listens on this port inside the container.
       PORT: ${APP_PORT:-8080}
       HOSTNAME: 0.0.0.0
-      DATABASE_URL: ${DATABASE_URL_CONTAINER:?DATABASE_URL_CONTAINER must be set in .env before starting the stack}
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-pluglms}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env before starting the stack}@db:5432/${POSTGRES_DB:-pluglms}?schema=public"
       # Public base URL; participant join links are built from it. Mandatory in
       # production: the application refuses to start without it.
       APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN must be set in .env before starting the stack}
@@ -122,6 +146,10 @@ services:
       start_period: 30s
     networks:
       - pluglms
+
+volumes:
+  pgdata:
+    driver: local
 
 networks:
   pluglms:

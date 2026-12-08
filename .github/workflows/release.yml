@@ -84,6 +84,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # The PostgreSQL image is mirrored into GHCR as well. The installer pulls
+      # the database from GHCR, so a server that cannot reach Docker Hub can
+      # still install PlugLMS. The upstream manifest list is copied as is, so
+      # the mirror stays multi-architecture and identical to the official image.
+      - name: Mirror the PostgreSQL image to GHCR
+        run: |
+          docker buildx imagetools create \
+            --tag "ghcr.io/${{ steps.norm.outputs.owner_lc }}/pluglms-postgres:16-alpine" \
+            postgres:16-alpine
+          docker buildx imagetools inspect \
+            "ghcr.io/${{ steps.norm.outputs.owner_lc }}/pluglms-postgres:16-alpine"
+
       # Fail loudly if a tag is not retrievable; a silently-broken image must
       # never reach an operator's server.
       - name: Verify the pushed tags are pullable
@@ -105,3 +117,6 @@ jobs:
               sleep 15
             done
           done
+          docker buildx imagetools inspect \
+            "ghcr.io/${OWNER_LC}/pluglms-postgres:16-alpine" \
+            || { echo "::error::the PostgreSQL mirror is not retrievable."; exit 1; }

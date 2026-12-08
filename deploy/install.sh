@@ -1,2239 +1,1215 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  PlugLMS - server installation and upgrade bundle
+#  PlugLMS server installer (v2)
 #
-#  One command prepares a Debian/Ubuntu host for PlugLMS:
-#    * host packages: ca-certificates, curl, gnupg, jq, openssl, tar, gzip,
-#      coreutils, procps, iproute2
-#    * Docker Engine + the Compose v2 and buildx plugins (official Docker
-#      repository, with get.docker.com as the fallback)
-#    * PostgreSQL as a host package: the server is installed with the
-#      distribution package manager, started as a host service and the
-#      application role/database are created on it
-#    * the container stack: the Next.js app and a one-shot tools container that
-#      applies the migrations and the seed. The app image itself never
-#      migrates the database. Both containers reach the local PostgreSQL
-#      through the Docker bridge gateway
-#    * the release image from GHCR (owner and tag normalized to lowercase,
-#      because Docker rejects uppercase repository paths). The image tag is
-#      derived from the latest published release
-#    * schema, seed and initial super-admin: the tools container runs
-#      `prisma migrate deploy` and the idempotent seed; the super-admin
-#      password is stored encrypted in .env
+#  One script installs, updates and operates PlugLMS on a Linux server:
 #
-#  Usage:
-#    sudo bash deploy/install.sh              prepare the host, then menu
-#    sudo bash deploy/install.sh --status      what is running right now
-#    sudo bash deploy/install.sh --menu        open the management menu
-#    sudo bash deploy/install.sh --upgrade     pull the image tag and recreate
-#    sudo bash deploy/install.sh --upgrade --image-tag 0.3.0-rc.1
-#                                               upgrade to a specific tag
-#    sudo bash deploy/install.sh --rotate-admin-password
-#                                               replace the super-admin password
-#    sudo bash deploy/install.sh --yes        non-interactive (no prompts)
-#    sudo bash deploy/install.sh --help        this message
+#    * host: Docker Engine and the Compose v2 plugin, installed with regional
+#      mirrors so an unreachable apt mirror cannot break the installation
+#    * database: PostgreSQL 16 as a Compose service, its data in a named
+#      Docker volume. PostgreSQL is never installed as a host package.
+#    * application: the GHCR release images (runtime + tools); migrations and
+#      seed run in a one-shot tools container, the app runs behind it
 #
-#  The host is fully prepared before the menu is drawn: packages, Docker
-#  Engine and the Compose plugin are installed (idempotently) first, so the
-#  menu is never shown on a host that cannot run the stack yet.
-#  With no flags on a terminal the script opens a menu (install, update,
-#  status, logs, backup, restore, rollback). The flags above drive it
-#  non-interactively.
-#  Every update and every rollback takes a database backup first and writes a
-#  manifest, so a failed upgrade can always be undone with the dump that
-#  belongs to the previous image tag.
-#  An explicit update always recreates the stack; re-running with no flags keeps
-#  the existing .env untouched and never rotates live secrets.
+#  Commands:
+#    install      prepare the host, write the .env, pull images, migrate, start
+#    update       back up, pull a new tag, migrate, recreate, verify (auto rollback)
+#    rollback     go back to the previous tag (schema aware)
+#    backup       write a database dump
+#    restore      restore a database dump
+#    import-db    import a legacy host database into the container database
+#    status       what is running
+#    logs         container logs
+#    doctor       diagnose host and deployment
+#    uninstall    stop and remove the stack (--purge also removes the data)
+#    menu         interactive menu (default on a terminal)
+#
+#  Deployment state lives in /opt/pluglms:
+#    .env        configuration and secrets (0600)
+#    compose.yml stack definition of the deployed release
+#    install.sh  installer of the deployed release
+#    backups/    database dumps and rollback manifests
 # =============================================================================
 
 set -Eeuo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT_DIR" || exit 1
-
-ENV_FILE=".env"
-HEALTH_PATH="/api/health"
-HEALTH_TIMEOUT_SECONDS=240
-HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.19"
-# The repository the installer asks for the published releases. The image tag
-# of an update is derived from the latest published release; the pinned
-# DEFAULT_TAG is only the fallback when GitHub cannot be reached.
+INSTALLER_VERSION="2.0.0"
+DEFAULT_TAG="0.2.0-alpha.20"
 RELEASE_REPO="MASolutionExpert/PlugLMS"
-# GHCR accepts repository paths in lowercase only, and the release tags are
-# published in lowercase; the owner is normalized on every run.
+RAW_BASE="https://raw.githubusercontent.com/${RELEASE_REPO}"
+API_BASE="https://api.github.com/repos/${RELEASE_REPO}"
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.6.5"
-# The database is a host package, not a container: the application connects to
-# it over the loopback interface, so no database image is ever pulled.
-DB_HOST="127.0.0.1"
-DB_PORT="5432"
-# 1 when DATABASE_URL points to a PostgreSQL server outside this host; the
-# local service is then neither installed nor managed.
-DB_EXTERNAL=0
+HEALTH_PATH="/api/health"
 
-if [[ -t 1 ]]; then
-  C_BLUE=$'\033[1;34m'; C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'
-  C_RED=$'\033[1;31m'; C_DIM=$'\033[2m'; C_OFF=$'\033[0m'
+# Timeouts of the start-up probes. They can be raised on a slow server.
+HEALTH_ATTEMPTS="${PLUGLMS_HEALTH_ATTEMPTS:-90}"
+HEALTH_INTERVAL="${PLUGLMS_HEALTH_INTERVAL:-3}"
+DB_WAIT_ATTEMPTS="${PLUGLMS_DB_WAIT_ATTEMPTS:-60}"
+DB_WAIT_INTERVAL="${PLUGLMS_DB_WAIT_INTERVAL:-2}"
+
+# The apt locations of the Docker repository (overridable for the tests).
+APT_KEYRING_DIR="${PLUGLMS_APT_KEYRING_DIR:-/etc/apt/keyrings}"
+APT_SOURCES_DIR="${PLUGLMS_APT_SOURCES_DIR:-/etc/apt/sources.list.d}"
+
+STATE_DIR="${PLUGLMS_HOME:-/opt/pluglms}"
+ENV_FILE="${STATE_DIR}/.env"
+COMPOSE_FILE="${STATE_DIR}/compose.yml"
+INSTALLER_COPY="${STATE_DIR}/install.sh"
+BACKUP_DIR="${STATE_DIR}/backups"
+LOG_DIR="${STATE_DIR}/logs"
+COMPOSE_PROJECT="pluglms"
+
+DOCKER_MIRRORS_DEFAULT=(
+  "https://download.docker.com"
+  "https://mirrors.aliyun.com/docker-ce"
+  "https://mirrors.cloud.tencent.com/docker-ce"
+)
+
+# The mirror list can be replaced with a comma separated list, for example
+# PLUGLMS_DOCKER_MIRRORS=https://mirror.example.com/docker-ce
+if [ -n "${PLUGLMS_DOCKER_MIRRORS:-}" ]; then
+  IFS=',' read -r -a DOCKER_MIRRORS <<< "${PLUGLMS_DOCKER_MIRRORS}"
 else
-  C_BLUE=''; C_GREEN=''; C_YELLOW=''; C_RED=''; C_DIM=''; C_OFF=''
+  DOCKER_MIRRORS=("${DOCKER_MIRRORS_DEFAULT[@]}")
 fi
-info()  { printf '%s[PlugLMS]%s %s\n' "$C_BLUE" "$C_OFF" "$*"; }
-ok()    { printf '%s[ok]%s %s\n' "$C_GREEN" "$C_OFF" "$*"; }
-note()  { printf '%s[note]%s %s\n' "$C_YELLOW" "$C_OFF" "$*"; }
-warn()  { printf '%s[warning]%s %s\n' "$C_YELLOW" "$C_OFF" "$*" >&2; }
-err()   { printf '%s[error]%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; }
-die()   { err "$@"; exit 1; }
-step()  { printf '\n%s== %s ==\n' "$C_BLUE" "$*"; }
+
+# The apt calls never wait for a broken mirror forever.
+APT_OPTIONS=(
+  -o "Acquire::http::Timeout=15"
+  -o "Acquire::https::Timeout=15"
+  -o "Acquire::Retries=1"
+)
+
+ASSUME_YES="${PLUGLMS_ASSUME_YES:-0}"
+TARGET_TAG=""
+SERVICE_FILTER=""
+RESTORE_FILE=""
+IMPORT_SOURCE=""
+PURGE=0
+SKIP_SELF_UPDATE="${PLUGLMS_SKIP_SELF_UPDATE:-0}"
+
+# ── output helpers ──────────────────────────────────────────────────────────
+if [ -t 1 ]; then
+  C_RESET=$'\033[0m'; C_BLUE=$'\033[34m'; C_GREEN=$'\033[32m'
+  C_YELLOW=$'\033[33m'; C_RED=$'\033[31m'; C_DIM=$'\033[2m'
+else
+  C_RESET=""; C_BLUE=""; C_GREEN=""; C_YELLOW=""; C_RED=""; C_DIM=""
+fi
+
+info() { printf '%s==>%s %s\n' "$C_BLUE" "$C_RESET" "$*"; }
+ok()   { printf '%s  ok%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '%swarn%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+err()  { printf '%sfail%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
+note() { printf '%s    %s%s\n' "$C_DIM" "$*" "$C_RESET"; }
+die()  { err "$*"; exit 1; }
+
+on_error() {
+  local code=$? line=$1
+  err "unexpected failure at line ${line} (exit ${code})"
+  exit "$code"
+}
+trap 'on_error $LINENO' ERR
 
 have() { command -v "$1" >/dev/null 2>&1; }
-say()  { printf '%s\n' "$*"; }
-require_cmd() { for c in "$@"; do have "$c" || die "required command not found: $c"; done; }
-rand_secret() { head -c 40 /dev/urandom | base64 | tr -dc 'A-Za-z0-9._-' | head -c 40; }
-rand_hex32() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
-rand_password() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
-lowercase() { printf '%s' "${1,,}"; }
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
 
-
-usage() {
-  cat <<'USAGE'
-PlugLMS - server installation and upgrade bundle
-
-Usage:
-  sudo bash deploy/install.sh                 prepare the host, then open the menu
-  sudo bash deploy/install.sh --yes           prepare the host and install (no prompts)
-  sudo bash deploy/install.sh --menu           open the management menu
-  sudo bash deploy/install.sh --upgrade        pull the image tag and recreate
-  sudo bash deploy/install.sh --upgrade --image-tag 0.3.0-rc.1
-  sudo bash deploy/install.sh --rotate-admin-password
-  sudo bash deploy/install.sh --status         what is running right now
-  sudo bash deploy/install.sh --help           this message
-
-Before the menu appears the script installs everything the stack needs:
-Docker Engine, the Compose v2 plugin, curl, gnupg, jq, openssl, tar and gzip.
-
-The menu offers install, update, status, logs, backup, restore and rollback. An
-explicit update always recreates the stack; re-running without flags keeps the
-existing .env untouched and never rotates live secrets.
-USAGE
-}
-
-# ---------------------------------------------------------------------------
-# argument handling
-# ---------------------------------------------------------------------------
-MODE="install"           # install | upgrade | status | menu
-TAG_OVERRIDE=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --status)     MODE="status"; shift ;;
-    --menu)       MODE="menu"; shift ;;
-    --upgrade)    MODE="upgrade"; shift ;;
-    --rotate-admin-password) MODE="rotate-password"; shift ;;
-    --yes|-y)     ASSUME_YES=1; shift ;;
-    --image-tag)  [[ $# -ge 2 ]] || die "--image-tag needs a value"; TAG_OVERRIDE="$2"; shift 2 ;;
-    --help|-h)    usage; exit 0 ;;
-    *) die "unknown argument: $1 (see --help)" ;;
-  esac
-done
-
-if [[ -n "${TAG_OVERRIDE}" ]]; then
-  printf '%s\n' "${TAG_OVERRIDE}" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$' \
-    || die "invalid image tag '${TAG_OVERRIDE}'"
-fi
-
-
-# ---------------------------------------------------------------------------
-# interactive helpers
-# ---------------------------------------------------------------------------
-# True when the script may prompt the operator (a TTY is attached and the
-# caller did not pass --yes). Every prompt degrades to its default when the
-# script runs non-interactively, so the flag-driven path is unchanged.
-interactive() {
-  [[ "${ASSUME_YES:-0}" != "1" && -t 0 && -t 1 ]]
-}
-
-# prompt VAR "Question" "default" -- read a line, keep the default on empty input
-prompt() {
-  local __var="$1" __q="$2" __def="${3:-}" __reply=""
-  if interactive; then
-    if [[ -n "${__def}" ]]; then
-      printf '%s [%s]: ' "${__q}" "${__def}" >/dev/tty
-    else
-      printf '%s: ' "${__q}" >/dev/tty
-    fi
-    if read -r __reply </dev/tty; then
-      printf -v "${__var}" '%s' "${__reply}"
-      return 0
-    fi
-  fi
-  printf -v "${__var}" '%s' "${__def}"
-}
-
-# confirm "Question" [default yes|no] -- returns 0 for yes, 1 for no
 confirm() {
-  # Separate statements on purpose: with `set -u`, expanding ${__def,,} inside
-  # the same `local` statement reads __def before it is assigned and aborts.
-  local __q="$1"
-  local __def="${2:-yes}"
-  local __reply=""
-  local __lower
-  __lower="${__def,,}"
-  if ! interactive; then
-    [[ "${__lower}" == "yes" ]]
-    return
-  fi
-  if [[ "${__lower}" == "yes" ]]; then
-    printf '%s [Y/n]: ' "${__q}" >/dev/tty
+  [ "$ASSUME_YES" -eq 1 ] && return 0
+  local answer=""
+  printf '%s' "$1 [y/N] "
+  read -r answer || answer=""
+  case "$answer" in
+    y|Y|yes|YES|Yes) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# ── small utilities ─────────────────────────────────────────────────────────
+random_alnum() {
+  local length="${1:-32}" out="" i
+  if have openssl; then
+    out="$(openssl rand -hex "$((length / 2))")"
   else
-    printf '%s [y/N]: ' "${__q}" >/dev/tty
+    out="$(head -c "$length" /dev/urandom | od -An -tx1 | tr -d ' \n')"
   fi
-  read -r __reply </dev/tty || __reply=""
-  __reply="${__reply,}"
-  case "${__reply}" in
-    y|yes) return 0 ;;
-    n|no)  return 1 ;;
-    "")    [[ "${__lower}" == "yes" ]] ;;
-    *)     return 1 ;;
-  esac
+  printf '%s' "${out:0:length}"
 }
 
-# prompt_password VAR "Question" -- read a secret without echoing it
-prompt_password() {
-  local __var="$1" __q="$2" __reply=""
-  if interactive; then
-    printf '%s: ' "${__q}" >/dev/tty
-    read -r -s __reply </dev/tty || __reply=""
-    printf '\n' >/dev/tty
-    printf -v "${__var}" '%s' "${__reply}"
-    return 0
-  fi
-  printf -v "${__var}" '%s' ""
+random_password() {
+  local length="${1:-24}" out="" i chars='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  for ((i = 0; i < length; i++)); do
+    local idx=$(( RANDOM % ${#chars} ))
+    out+="${chars:idx:1}"
+  done
+  printf '%s' "$out"
 }
 
-# ---------------------------------------------------------------------------
-# host detection
-# ---------------------------------------------------------------------------
-PKG_MANAGER="none"   # apt | dnf | yum | apk
-ARCH_ARCH="unknown"
-
-detect_host() {
-  step "Detecting the host"
-  OS_ID="unknown"; OS_LIKE=""; OS_VERSION=""; OS_CODENAME=""
-  if [[ -r /etc/os-release ]]; then
-    # shellcheck disable=SC1091
-    . /etc/os-release
-    OS_ID="${ID:-unknown}"
-    OS_LIKE="${ID_LIKE:-}"
-    OS_VERSION="${VERSION_ID:-}"
-    OS_CODENAME="${VERSION_CODENAME:-}"
-    if [[ -n "${OS_VERSION}" ]]; then
-      say "detected ${PRETTY_NAME:-${OS_ID}} ${OS_VERSION}"
-    else
-      say "detected ${PRETTY_NAME:-${OS_ID}}"
-    fi
-  else
-    note "could not read /etc/os-release; assuming a Debian-family host."
-  fi
-  if [[ -z "${OS_CODENAME}" ]] && have lsb_release; then
-    OS_CODENAME="$(lsb_release -cs 2>/dev/null || true)"
-  fi
-  case " ${OS_ID} ${OS_LIKE} " in
-    *" ubuntu "*|*" debian "*) PKG_MANAGER="apt" ;;
-    *" rhel "*|*" fedora "*|*" centos "*) PKG_MANAGER="dnf" ;;
-    *) ;;
-  esac
-  if have apt-get; then PKG_MANAGER="apt"
-  elif have dnf; then PKG_MANAGER="dnf"
-  elif have yum; then PKG_MANAGER="yum"
-  elif have apk; then PKG_MANAGER="apk"
-  fi
-  ARCH_ARCH="$(uname -m 2>/dev/null || echo unknown)"
-  case "${ARCH_ARCH}" in
-    x86_64|amd64)  ARCH_ARCH="amd64" ;;
-    aarch64|arm64) ARCH_ARCH="arm64" ;;
-    armv7l)        ARCH_ARCH="armhf" ;;
-    armv6l)        ARCH_ARCH="armhf" ;;
-    i386|i686)     ARCH_ARCH="386" ;;
-  esac
-  :
-}
-
-# ---------------------------------------------------------------------------
-# host helpers
-# ---------------------------------------------------------------------------
-pkg_install() {
-  case "${PKG_MANAGER}" in
-    apt) export DEBIAN_FRONTEND=noninteractive; apt-get update -qq || warn "apt-get update failed; continuing"; apt-get install -y --no-install-recommends "$@" ;;
-    dnf) dnf install -y "$@" ;;
-    yum) yum install -y "$@" ;;
-    apk) apk add --no-cache "$@" ;;
-    *)   warn "no supported package manager; install the packages manually"; return 1 ;;
-  esac
-}
-
-curl_() {
-  if have curl; then
-    curl -fsSL --retry 2 --connect-timeout 15 "$@"
-  else
-    return 127
-  fi
-}
-
-# ---------------------------------------------------------------------------
-# host bootstrap: everything the stack needs, installed before the menu
-# ---------------------------------------------------------------------------
-# Each function here is idempotent, so a menu action may call bootstrap_host
-# again without reinstalling anything.
-
-docker_daemon_ok() { docker info >/dev/null 2>&1; }
-
-docker_distro() {
-  case "${OS_ID:-}:${OS_LIKE:-}" in
-    ubuntu:*|*:*ubuntu*) printf 'ubuntu' ;;
-    debian:*|*:*debian*) printf 'debian' ;;
-    *)                   printf 'ubuntu' ;;
-  esac
-}
-
-docker_codename() {
-  local cn="${OS_CODENAME:-}"
-  if [[ -z "${cn}" ]]; then
-    case "$(docker_distro):${OS_VERSION:-}" in
-      ubuntu:20.04*) cn="focal" ;;
-      ubuntu:22.04*) cn="jammy" ;;
-      ubuntu:24.04*) cn="noble" ;;
-      debian:11*)    cn="bullseye" ;;
-      debian:12*)    cn="bookworm" ;;
+url_encode() {
+  local input="$1" out="" i c
+  for ((i = 0; i < ${#input}; i++)); do
+    c="${input:i:1}"
+    case "$c" in
+      [a-zA-Z0-9.~_-]) out+="$c" ;;
+      *) out+=$(printf '%%%02X' "'$c") ;;
     esac
-  fi
-  printf '%s' "${cn}"
-}
-
-ensure_base_packages() {
-  step "Installing host packages"
-  case "${PKG_MANAGER}" in
-    apt)
-      pkg_install ca-certificates curl gnupg jq openssl tar gzip coreutils procps iproute2 \
-        || warn "some host packages could not be installed; verifying the commands below" ;;
-    dnf|yum)
-      pkg_install ca-certificates curl gnupg2 jq openssl tar gzip coreutils procps-ng iproute \
-        || warn "some host packages could not be installed; verifying the commands below" ;;
-    apk)
-      pkg_install ca-certificates curl gnupg jq openssl tar gzip coreutils procps iproute2 \
-        || warn "some host packages could not be installed; verifying the commands below" ;;
-    *)
-      note "no supported package manager found; verifying the required commands instead" ;;
-  esac
-  local missing=() c
-  for c in bash sed grep awk head tr base64 od mktemp date tar gzip curl; do
-    have "$c" || missing+=("$c")
   done
-  if [[ "${#missing[@]}" -gt 0 ]]; then
-    die "these required commands are still missing: ${missing[*]}; install them and run this script again"
-  fi
-  if ! have jq; then
-    note "jq is unavailable; the script falls back to grep/sed for JSON."
-  fi
-  ok "host packages are in place"
+  printf '%s' "$out"
 }
 
-start_docker_daemon() {
-  docker_daemon_ok && return 0
-  if have systemctl; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
-  docker_daemon_ok && return 0
-  if have service; then service docker start >/dev/null 2>&1 || true; fi
-  local i=0
-  while (( i < 30 )); do
-    docker_daemon_ok && return 0
-    sleep 2
-    i=$((i + 1))
-  done
-  return 1
-}
-
-install_docker_apt() {
-  local distro codename arch
-  distro="$(docker_distro)"
-  codename="$(docker_codename)"
-  arch="$(dpkg --print-architecture 2>/dev/null || printf '%s' "${ARCH_ARCH}")"
-  if [[ -z "${codename}" ]]; then
-    warn "could not determine the release codename for the Docker ${distro} repository"
-    return 1
-  fi
-  pkg_install ca-certificates curl gnupg || return 1
-  install -m 0755 -d /etc/apt/keyrings
-  if have gpg; then
-    curl_ "https://download.docker.com/linux/${distro}/gpg" -o /tmp/pluglms-docker.gpg || return 1
-    gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg /tmp/pluglms-docker.gpg 2>/dev/null \
-      || cp /tmp/pluglms-docker.gpg /etc/apt/keyrings/docker.gpg
-    rm -f /tmp/pluglms-docker.gpg
-  else
-    curl_ "https://download.docker.com/linux/${distro}/gpg" -o /etc/apt/keyrings/docker.gpg || return 1
-  fi
-  chmod a+r /etc/apt/keyrings/docker.gpg
-  printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/%s %s stable\n' \
-    "${arch}" "${distro}" "${codename}" > /etc/apt/sources.list.d/docker.list
-  apt-get update -qq || warn "apt-get update reported errors; continuing"
-  pkg_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-}
-
-install_docker_script() {
-  # Official fallback for hosts where the distribution repository does not
-  # match (unknown codename, no apt, ...). It installs Docker Engine together
-  # with the Compose and buildx plugins.
-  local installer
-  installer="$(mktemp)"
-  if ! curl_ https://get.docker.com -o "${installer}"; then
-    rm -f "${installer}"
-    return 1
-  fi
-  if sh "${installer}"; then
-    rm -f "${installer}"
-    return 0
-  fi
-  rm -f "${installer}"
-  return 1
-}
-
-install_docker() {
-  if docker_daemon_ok; then
-    ok "Docker Engine $(docker version --format '{{.Server.Version}}' 2>/dev/null || printf '?') is available."
-    return 0
-  fi
-  step "Installing Docker Engine"
-  if have docker; then
-    note "the Docker CLI is installed but the daemon is not answering; starting it"
-    if start_docker_daemon; then
-      ok "Docker Engine $(docker version --format '{{.Server.Version}}' 2>/dev/null || printf '?') is available."
-      return 0
+url_decode() {
+  local input="$1" out="" i c
+  for ((i = 0; i < ${#input}; i++)); do
+    c="${input:i:1}"
+    if [ "$c" = "%" ] && [ $((i + 2)) -lt ${#input} ]; then
+      out+="$(printf '%b' "\\x${input:i+1:2}")"
+      i=$((i + 2))
+    else
+      out+="$c"
     fi
-    if have journalctl; then journalctl -u docker --no-pager -n 20 2>/dev/null || true; fi
-    die "the Docker daemon is not running; start it with 'systemctl start docker' and run this script again"
-  fi
-  case "${PKG_MANAGER}" in
-    apt) install_docker_apt || warn "the official Docker repository could not be used; trying the install script" ;;
-    dnf|yum|apk) pkg_install docker docker-compose || true ;;
-    *) : ;;
-  esac
-  if ! have docker; then
-    note "falling back to the official Docker install script (get.docker.com)"
-    install_docker_script \
-      || die "Docker could not be installed automatically; follow https://docs.docker.com/engine/install/ and run this script again"
-  fi
-  have docker || die "the Docker CLI is still missing after installation"
-  start_docker_daemon \
-    || die "the Docker daemon did not start; check 'journalctl -u docker' and run this script again"
-  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]] && have usermod; then
-    usermod -aG docker "${SUDO_USER}" >/dev/null 2>&1 || true
-  fi
-  ok "Docker Engine $(docker version --format '{{.Server.Version}}' 2>/dev/null || printf '?') is available."
+  done
+  printf '%s' "$out"
 }
-# ---------------------------------------------------------------------------
-# .env handling
-# ---------------------------------------------------------------------------
+
+# ── environment file (the deployment .env) ──────────────────────────────────
+ensure_state_dirs() {
+  mkdir -p "$STATE_DIR" "$BACKUP_DIR" "$LOG_DIR"
+  chmod 700 "$STATE_DIR" "$BACKUP_DIR" "$LOG_DIR"
+  [ -f "$ENV_FILE" ] && chmod 600 "$ENV_FILE"
+}
+
 env_get() {
-  local key="$1" line=""
-  if [[ -f "${ENV_FILE}" ]]; then
-    line=$(grep -E "^${key}=" "${ENV_FILE}" 2>/dev/null | tail -n 1 || true)
-    line=${line#*=}
-  fi
-  printf '%s' "${line}"
+  local key="$1"
+  [ -f "$ENV_FILE" ] || return 0
+  sed -n "s/^${key}=//p" "$ENV_FILE" | tail -n 1 | sed "s/^'//; s/'$//"
 }
 
 env_set() {
-  local key="$1" val="$2" tmp
+  local key="$1" value="$2" tmp
+  ensure_state_dirs
+  [ -f "$ENV_FILE" ] || : > "$ENV_FILE"
   tmp="$(mktemp)"
-  if [[ -f "${ENV_FILE}" ]]; then
-    grep -vE "^${key}=" "${ENV_FILE}" > "${tmp}" || true
+  awk -v k="$key" -v v="'$value'" '
+    BEGIN { done = 0 }
+    index($0, k "=") == 1 { if (!done) { print k "=" v; done = 1 } next }
+    { print }
+  ' "$ENV_FILE" > "$tmp"
+  if ! grep -q "^${key}=" "$tmp"; then
+    printf "%s='%s'\n" "$key" "$value" >> "$tmp"
   fi
-  printf '%s=%s\n' "${key}" "${val}" >> "${tmp}"
-  cat "${tmp}" > "${ENV_FILE}"
-  rm -f "${tmp}"
-  chmod 600 "${ENV_FILE}" 2>/dev/null || true
+  mv "$tmp" "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
 }
 
-# Removes a key from the environment file (used to clean up keys that older
-# installer versions wrote).
 env_unset() {
   local key="$1" tmp
-  [[ -f "${ENV_FILE}" ]] || return 0
+  [ -f "$ENV_FILE" ] || return 0
   tmp="$(mktemp)"
-  grep -vE "^${key}=" "${ENV_FILE}" > "${tmp}" || true
-  cat "${tmp}" > "${ENV_FILE}"
-  rm -f "${tmp}"
-  chmod 600 "${ENV_FILE}" 2>/dev/null || true
+  awk -v k="$key" 'index($0, k "=") != 1 { print }' "$ENV_FILE" > "$tmp"
+  mv "$tmp" "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
 }
 
-# Docker rejects a repository path that contains uppercase letters, so an
-# older .env (GHCR_OWNER=MASolutionExpert) can never be pulled. The owner is
-# normalized in place, which repairs the .env instead of only the pull.
-normalize_image_owner() {
-  local owner owner_lc
-  owner="$(env_get GHCR_OWNER)"
-  [[ -n "${owner}" ]] || owner="${DEFAULT_GHCR_OWNER}"
-  owner_lc="$(lowercase "${owner}")"
-  if [[ "${owner}" != "${owner_lc}" ]]; then
-    note "GHCR_OWNER='${owner}' is not a valid Docker repository path; using '${owner_lc}'"
-    env_set GHCR_OWNER "${owner_lc}"
-  fi
-  GHCR_OWNER="${owner_lc}"
+env_exists() {
+  [ -f "$ENV_FILE" ] && grep -q "^$1=" "$ENV_FILE"
 }
 
-# Keep .env in sync with the reference that was actually pulled: docker compose
-# reads GHCR_OWNER and IMAGE_TAG from the same file.
-sync_image_env() {
-  local owner="$1" tag="$2"
-  if [[ "$(env_get GHCR_OWNER)" != "${owner}" ]]; then
-    env_set GHCR_OWNER "${owner}"
-    note "updated GHCR_OWNER in ${ENV_FILE} to '${owner}'"
-  fi
-  if [[ "$(env_get IMAGE_TAG)" != "${tag}" ]]; then
-    env_set IMAGE_TAG "${tag}"
-    note "updated IMAGE_TAG in ${ENV_FILE} to '${tag}'"
-  fi
-  GHCR_OWNER="${owner}"
-  IMAGE_TAG="${tag}"
-}
-
-detect_compose() {
-  if docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    COMPOSE_CMD="docker compose"
-    return 0
-  fi
-  if command -v docker-compose >/dev/null 2>&1; then
-    COMPOSE_CMD="docker-compose"
-    return 0
-  fi
-  return 1
-}
-
+# ── compose wrapper ─────────────────────────────────────────────────────────
+COMPOSE_CMD=()
 compose() {
-  # shellcheck disable=SC2086
-  if [[ -z "${COMPOSE_PROJECT_NAME:-}" ]]; then
-    COMPOSE_PROJECT_NAME="pluglms"
-    export COMPOSE_PROJECT_NAME
-  fi
-  case "${COMPOSE_CMD}" in
-    "docker compose") docker compose "$@" ;;
-    docker-compose)   docker-compose "$@" ;;
-    *) die "Docker Compose is not available" ;;
-  esac
-}
-
-# ---------------------------------------------------------------------------
-# environment file
-# ---------------------------------------------------------------------------
-write_fresh_env() {
-  local pg_pass enc_key admin_pass app_port tag
-  pg_pass="$(rand_password)"
-  enc_key="$(rand_hex32)"
-  admin_pass="$(rand_password)"
-  # The generated password is shown to the operator once, right after it has
-  # been encrypted into the .env.
-  ADMIN_PASSWORD_GENERATED=1
-  app_port="${APP_PORT:-8080}"
-  tag="${TAG_OVERRIDE:-${DEFAULT_TAG}}"
-  umask 077
-  {
-    printf '# Generated by deploy/install.sh on %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    printf '# Edit values here; re-running the installer keeps this file intact.\n\n'
-    printf 'NODE_ENV=production\n'
-    printf 'APP_PORT=%s\n' "${app_port}"
-    # Public base URL of the deployment. Required in production: the application
-    # refuses to start without it. The installer fills it in below.
-    printf 'APP_ORIGIN=\n\n'
-    printf '# PostgreSQL\n'
-    printf 'POSTGRES_USER=pluglms\n'
-    printf 'POSTGRES_PASSWORD=%s\n' "${pg_pass}"
-    printf 'POSTGRES_DB=pluglms\n'
-    printf 'DATABASE_URL=postgresql://pluglms:%s@127.0.0.1:5432/pluglms?schema=public\n' "${pg_pass}"
-    # The same database, addressed from inside the containers. The installer
-    # fills it in with the Docker bridge gateway address.
-    printf 'DATABASE_URL_CONTAINER=\n\n'
-    printf '# JWT and settings encryption\n'
-    printf 'JWT_ACCESS_SECRET=%s\n' "$(rand_secret)"
-    printf 'JWT_REFRESH_SECRET=%s\n' "$(rand_secret)"
-    printf 'SETTINGS_ENCRYPTION_KEY=%s\n' "${enc_key}"
-    # Pepper mixed into the OTP hash (HMAC-SHA-256).
-    printf 'OTP_PEPPER=%s\n\n' "$(rand_secret)"
-    printf '# Initial super-admin (consumed by the first seed run only).\n'
-    printf '# The installer encrypts the password right after the tools image is\n'
-    printf '# pulled; only SUPER_ADMIN_PASSWORD_ENCRYPTED stays in this file.\n'
-    printf 'SUPER_ADMIN_USERNAME=superadmin\n'
-    printf 'SUPER_ADMIN_PASSWORD=%s\n' "${admin_pass}"
-    printf 'SUPER_ADMIN_PASSWORD_ENCRYPTED=\n'
-    printf 'SUPER_ADMIN_PHONE=\n\n'
-    printf '# SMS (can be re-configured later from the super-admin panel)\n'
-    printf '# The provider is "kavenegar" or "console"; the console driver writes\n'
-    printf '# the one-time codes to the server log, so it needs the explicit\n'
-    printf '# ALLOW_CONSOLE_SMS=true opt-in on a production server.\n'
-    printf 'SMS_PROVIDER=kavenegar\n'
-    printf 'ALLOW_CONSOLE_SMS=false\n'
-    printf 'KAVENEGAR_API_KEY=\n'
-    printf 'KAVENEGAR_SENDER=\n\n'
-    printf '# PlugNmeet (can be re-configured later from the super-admin panel)\n'
-    printf 'PLUGNMEET_BASE_URL=\n'
-    printf 'PLUGNMEET_API_KEY=\n'
-    printf 'PLUGNMEET_API_SECRET=\n\n'
-    printf '# Housekeeping\n'
-    printf 'MAINTENANCE_INTERVAL_HOURS=6\n'
-    printf 'MAINTENANCE_ENABLED=true\n'
-    # Empty keeps every finished exam attempt forever (the owner decides).
-    printf 'EXAM_ATTEMPT_RETENTION_DAYS=\n'
-    printf 'MAINTENANCE_DRY_RUN=false\n\n'
-    printf '# Participant join links (one-time, expiring invitations)\n'
-    printf 'JOIN_LINK_TTL_HOURS=72\n\n'
-    printf '# Container image\n'
-    printf 'IMAGE_TAG=%s\n' "${tag}"
-    printf 'GHCR_OWNER=%s\n' "${DEFAULT_GHCR_OWNER}"
-  } > "${ENV_FILE}"
-  chmod 600 "${ENV_FILE}"
-  umask 022
-  ok "created ${ENV_FILE} with random secrets"
-}
-
-# Best-effort IPv4 address of the host, used to pre-fill APP_ORIGIN.
-detect_host_ip() {
-  local ip=""
-  if have hostname; then
-    ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
-  fi
-  if [[ -z "${ip}" ]] && have ip; then
-    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | head -n 1 || true)"
-  fi
-  printf '%s' "${ip}"
-}
-
-# Default public origin of this host: http://<host-ip>:<port>. It is only a
-# starting value: the application reads APP_ORIGIN, never the request headers.
-detect_default_origin() {
-  local port="${1:-8080}" ip
-  ip="$(detect_host_ip)"
-  [[ -n "${ip}" ]] || return 0
-  printf 'http://%s:%s' "${ip}" "${port}"
-}
-
-# The application refuses to start in production without an OTP pepper and a
-# public origin. An .env written by an older installer has no pepper yet, so one
-# is generated here; a missing origin is filled with the detected host address
-# and reported loudly, because the application itself never guesses it.
-ensure_runtime_config() {
-  local pepper origin detected port
-  pepper="$(env_get OTP_PEPPER)"
-  if [[ -z "${pepper}" || "${pepper}" == *CHANGE_ME* ]]; then
-    env_set OTP_PEPPER "$(rand_secret)"
-    note "OTP_PEPPER was missing in ${ENV_FILE}; a random pepper was generated (pending OTP codes stop working)"
-  fi
-  origin="$(env_get APP_ORIGIN)"
-  if [[ -z "${origin}" ]]; then
-    port="${APP_PORT:-}"
-    [[ -n "${port}" ]] || port="$(env_get APP_PORT)"
-    detected="$(detect_default_origin "${port:-8080}")"
-    if [[ -z "${detected}" ]]; then
-      die "APP_ORIGIN is not set in ${ENV_FILE} and the host address could not be detected; set APP_ORIGIN to the public base URL (for example https://lms.example.com) and run the installer again"
-    fi
-    env_set APP_ORIGIN "${detected}"
-    note "APP_ORIGIN was empty; it is now ${detected}. Set the public domain in ${ENV_FILE} if the app is reached under another name."
-  fi
-}
-
-# The SMS driver is chosen explicitly: the console driver writes the one-time
-# codes to the server log, so it is a development tool and needs the explicit
-# ALLOW_CONSOLE_SMS=true opt-in on a production server. The application refuses
-# to start with the console provider, so the installer never leaves it there
-# without saying so.
-ensure_sms_configuration() {
-  local provider allow answer
-  allow="$(lowercase "$(env_get ALLOW_CONSOLE_SMS)")"
-  if [[ -z "${allow}" ]]; then
-    env_set ALLOW_CONSOLE_SMS "false"
-    allow="false"
-  fi
-  if [[ "${allow}" != "true" && "${allow}" != "false" ]]; then
-    err "ALLOW_CONSOLE_SMS in ${ENV_FILE} must be \"true\" or \"false\" (got '${allow}')"
-    return 1
-  fi
-  provider="$(lowercase "$(env_get SMS_PROVIDER)")"
-  if [[ -z "${provider}" ]]; then
-    if interactive; then
-      prompt answer "SMS provider (kavenegar or console)" ""
-      provider="$(lowercase "${answer}")"
-      [[ -n "${provider}" ]] && env_set SMS_PROVIDER "${provider}"
-    fi
-  fi
-  case "${provider}" in
-    kavenegar)
-      ok "the SMS provider is kavenegar"
-      ;;
-    console)
-      if [[ "${allow}" != "true" ]]; then
-        if ! interactive; then
-          err "SMS_PROVIDER=console in ${ENV_FILE} needs ALLOW_CONSOLE_SMS=true (the console driver writes the one-time codes to the server log); set SMS_PROVIDER=kavenegar instead"
-          return 1
-        fi
-        warn "the console SMS driver writes the one-time codes to the server log"
-        if ! confirm "Accept that risk and set ALLOW_CONSOLE_SMS=true on this server?" "no"; then
-          err "the console provider was not accepted; set SMS_PROVIDER=kavenegar instead"
-          return 1
-        fi
-        env_set ALLOW_CONSOLE_SMS "true"
-      fi
-      warn "the console SMS driver is enabled: the one-time codes are written to the server log"
-      ;;
-    *)
-      err "SMS_PROVIDER in ${ENV_FILE} must be \"kavenegar\" or \"console\" (got '${provider}')"
-      return 1
-      ;;
-  esac
-  return 0
-}
-
-
-ensure_env() {
-  step "Preparing the environment"
-  local first_run=0 app_origin otp_pepper origin_default
-  if [[ -f "${ENV_FILE}" ]]; then
-    ok "keeping the existing ${ENV_FILE}"
-    chmod 600 "${ENV_FILE}" 2>/dev/null || true
-  else
-    write_fresh_env
-    first_run=1
-  fi
-  [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
-  if [[ -z "$(env_get IMAGE_TAG)" ]]; then
-    env_set IMAGE_TAG "${DEFAULT_TAG}"
-  fi
-  if [[ -z "$(env_get GHCR_OWNER)" ]]; then
-    env_set GHCR_OWNER "${DEFAULT_GHCR_OWNER}"
-  fi
-  normalize_image_owner
-  # Interactive prompts: only on the first run, only on a TTY, and only for
-  # values the operator has not already supplied through flags or .env.
-  if [[ "${first_run}" == "1" ]] && interactive; then
-    local ans admin_pass confirm_run
-    prompt ans "Application port" "$(env_get APP_PORT)"
-    env_set APP_PORT "${ans}"
-    # The public origin is mandatory in production. The detected host address is
-    # only the default; the operator can type the real domain instead.
-    if [[ -z "$(env_get APP_ORIGIN)" ]]; then
-      origin_default="$(detect_default_origin "$(env_get APP_PORT)")"
-      if [[ -n "${origin_default}" ]]; then
-        env_set APP_ORIGIN "${origin_default}"
-      fi
-    fi
-    prompt ans "Public base URL (APP_ORIGIN — required, e.g. https://lms.example.com)" "$(env_get APP_ORIGIN)"
-    env_set APP_ORIGIN "${ans}"
-    prompt ans "Super-admin username" "$(env_get SUPER_ADMIN_USERNAME)"
-    env_set SUPER_ADMIN_USERNAME "${ans}"
-    prompt_password admin_pass "Super-admin password (blank to keep the generated one)"
-    if [[ -n "${admin_pass}" ]]; then
-      env_set SUPER_ADMIN_PASSWORD "${admin_pass}"
-      # The operator knows this password, so it is not shown again.
-      ADMIN_PASSWORD_GENERATED=0
-    fi
-    # The SMS driver is chosen here: the console driver writes the one-time codes
-    # to the server log, so it is only accepted with an explicit opt-in.
-    prompt ans "SMS provider (kavenegar or console)" "$(env_get SMS_PROVIDER)"
-    env_set SMS_PROVIDER "$(lowercase "${ans}")"
-    ensure_sms_configuration || die "the SMS provider configuration in ${ENV_FILE} is not usable"
-    note "SMS and webinar (PlugNmeet) can be configured later from the super-admin panel."
-    if confirm "Start the installation now?" "yes"; then
-      confirm_run=1
+  if [ ${#COMPOSE_CMD[@]} -eq 0 ]; then
+    if have docker && docker compose version >/dev/null 2>&1; then
+      COMPOSE_CMD=(docker compose)
+    elif have docker-compose; then
+      COMPOSE_CMD=(docker-compose)
     else
-      confirm_run=0
+      die "Docker Compose is not available. Run: bash deploy/install.sh doctor"
     fi
-    [[ "${confirm_run}" == "1" ]] || die "installation cancelled by the operator"
   fi
-  # The application refuses to start in production without an OTP pepper and a
-  # public origin, so both are prepared before the stack is started.
-  ensure_runtime_config
-  # The SMS provider is prepared before the stack is started: the application
-  # refuses to start with the console driver on a production server.
-  ensure_sms_configuration || die "the SMS provider configuration in ${ENV_FILE} is not usable"
-  # The database target and the URL the containers use are prepared before the
-  # checks below: an .env written by an older installer has neither of them.
-  normalize_database_target
-  ensure_container_database_url || die "the database URL for the containers could not be prepared"
-  missing=0
-  for key in DATABASE_URL DATABASE_URL_CONTAINER JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER APP_ORIGIN; do
-    if [[ -z "$(env_get "${key}")" ]]; then
-      err "missing or empty in ${ENV_FILE}: ${key}"
-      missing=1
-    fi
-  done
-  # The password may still be plain when the .env was written by an older
-  # installer: it is encrypted later, once the tools image has been pulled.
-  if [[ -z "$(env_get SUPER_ADMIN_PASSWORD_ENCRYPTED)" && -z "$(env_get SUPER_ADMIN_PASSWORD)" ]]; then
-    err "missing or empty in ${ENV_FILE}: SUPER_ADMIN_PASSWORD_ENCRYPTED"
-    missing=1
-  fi
-  [[ "${missing}" == "0" ]] || die "fill the reported keys in ${ENV_FILE} and run the installer again"
-  # The application has no fallback signing secret and refuses to start with a
-  # weak one, so an unusable secret is reported here instead of failing later
-  # as a container that never becomes healthy.
-  weak=0
-  for key in JWT_ACCESS_SECRET JWT_REFRESH_SECRET; do
-    value="$(env_get "${key}")"
-    if [[ "${#value}" -lt 32 ]]; then
-      err "${key} in ${ENV_FILE} is shorter than 32 characters; the application would refuse to start"
-      weak=1
-    elif [[ "${value}" == *CHANGE_ME* ]]; then
-      err "${key} in ${ENV_FILE} still contains the sample placeholder; generate a real random secret"
-      weak=1
-    fi
-  done
-  # APP_ORIGIN must be an absolute http(s) URL: the application refuses to start
-  # otherwise, and a wrong value silently breaks every participant link.
-  app_origin="$(env_get APP_ORIGIN)"
-  if [[ ! "${app_origin}" =~ ^https?://[^[:space:]/]+/?$ ]]; then
-    err "APP_ORIGIN in ${ENV_FILE} is not an absolute http(s) URL without a path (got '${app_origin}')"
-    weak=1
-  fi
-  # The pepper is mixed into every OTP hash, so a weak one defeats it.
-  otp_pepper="$(env_get OTP_PEPPER)"
-  if [[ "${#otp_pepper}" -lt 16 || "${otp_pepper}" == *CHANGE_ME* ]]; then
-    err "OTP_PEPPER in ${ENV_FILE} is missing, shorter than 16 characters or still the sample placeholder"
-    weak=1
-  fi
-  [[ "${weak}" == "0" ]] || die "replace the reported secrets in ${ENV_FILE} and run the installer again"
-  APP_PORT="$(env_get APP_PORT)"
-  [[ -n "${APP_PORT}" ]] || { APP_PORT="8080"; env_set APP_PORT "${APP_PORT}"; }
-  IMAGE_TAG="$(env_get IMAGE_TAG)"
-  normalize_image_owner
+  "${COMPOSE_CMD[@]}" --project-name "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
-# ---------------------------------------------------------------------------
-# docker compose plugin
-# ---------------------------------------------------------------------------
-probe_compose() {
-  if docker_daemon_ok && docker compose version >/dev/null 2>&1; then
-    COMPOSE_CMD="docker compose"
-    return 0
-  fi
-  if have docker-compose; then
-    COMPOSE_CMD="docker-compose"
-    return 0
+require_root() {
+  [ "$(id -u)" -eq 0 ] || die "This command must run as root. Try: sudo bash deploy/install.sh $*"
+}
+
+# ── docker installation (with mirrors) ──────────────────────────────────────
+docker_installed() {
+  have docker && docker info >/dev/null 2>&1
+}
+
+docker_daemon_running() {
+  have docker && docker info >/dev/null 2>&1
+}
+
+install_docker_apt() {
+  local base distro codename arch keyring
+  distro="$(. /etc/os-release 2>/dev/null && echo "${ID:-debian}")"
+  codename="$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-}")"
+  arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+  [ -n "$codename" ] || return 1
+  mkdir -p "$APT_KEYRING_DIR" "$APT_SOURCES_DIR"
+  keyring="${APT_KEYRING_DIR}/docker.asc"
+  for base in "${DOCKER_MIRRORS[@]}"; do
+    info "Trying Docker repository mirror: ${base}"
+    if curl -fsSL --connect-timeout 10 "${base}/linux/${distro}/gpg" -o "$keyring"; then
+      printf 'deb [arch=%s signed-by=%s] %s/linux/%s %s stable\n' \
+        "$arch" "$keyring" "$base" "$distro" "$codename" > "${APT_SOURCES_DIR}/docker.list"
+      # Only the Docker repository is refreshed: an unrelated broken source in
+      # the host configuration must not block the installation.
+      if apt-get update -y "${APT_OPTIONS[@]}" -o Dir::Etc::sourcelist="${APT_SOURCES_DIR}/docker.list" \
+          -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null 2>&1; then
+        if DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_OPTIONS[@]}" \
+          docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; then
+          return 0
+        fi
+      fi
+    fi
+  done
+  rm -f "${APT_SOURCES_DIR}/docker.list"
+  return 1
+}
+
+install_docker_script() {
+  info "Installing Docker with the official script"
+  if curl -fsSL --connect-timeout 15 https://get.docker.com -o /tmp/get-docker.sh; then
+    if sh /tmp/get-docker.sh; then
+      rm -f /tmp/get-docker.sh
+      return 0
+    fi
+    rm -f /tmp/get-docker.sh
   fi
   return 1
 }
 
-install_compose_standalone() {
-  # Last resort: the released Compose v2 binary (no package repository needed).
-  local url="https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${ARCH_ARCH}"
-  curl_ -L "${url}" -o /usr/local/bin/docker-compose || { rm -f /usr/local/bin/docker-compose; return 1; }
-  chmod +x /usr/local/bin/docker-compose
-  return 0
+install_docker_static() {
+  local arch version base url tmp
+  case "$(uname -m)" in
+    x86_64) arch="x86_64" ;;
+    aarch64|arm64) arch="aarch64" ;;
+    *) return 1 ;;
+  esac
+  version="${DOCKER_STATIC_VERSION:-27.3.1}"
+  tmp="/tmp/docker-${version}.tgz"
+  for base in "${DOCKER_MIRRORS[@]}"; do
+    url="${base}/linux/static/stable/${arch}/docker-${version}.tgz"
+    info "Trying static Docker binaries: ${base}"
+    if curl -fsSL --connect-timeout 15 "$url" -o "$tmp"; then
+      tar -xzf "$tmp" -C /tmp
+      install -m 0755 /tmp/docker/docker /usr/local/bin/docker
+      install -m 0755 /tmp/docker/dockerd /usr/local/bin/dockerd
+      install -m 0755 /tmp/docker/containerd /usr/local/bin/containerd
+      install -m 0755 /tmp/docker/runc /usr/local/bin/runc
+      rm -rf "$tmp" /tmp/docker
+      mkdir -p /etc/systemd/system/docker.service.d
+      cat > /etc/systemd/system/docker.service.d/mirror.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/dockerd --registry-mirror=https://docker.m.daocloud.io
+EOF
+      systemctl daemon-reload
+      systemctl enable --now containerd docker
+      return 0
+    fi
+  done
+  rm -f "$tmp"
+  return 1
+}
+
+ensure_docker() {
+  if docker_daemon_running; then
+    ok "Docker is available: $(docker --version)"
+    return 0
+  fi
+  if have docker && ! docker_daemon_running; then
+    warn "Docker is installed but the daemon is not running; trying to start it"
+    systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
+    if docker_daemon_running; then
+      ok "Docker daemon started"
+      return 0
+    fi
+  fi
+  info "Installing Docker Engine"
+  if have apt-get; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -y "${APT_OPTIONS[@]}" >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_OPTIONS[@]}" ca-certificates curl gnupg >/dev/null 2>&1 || true
+    install_docker_apt && ok "Docker Engine installed" && return 0
+  fi
+  install_docker_script && ok "Docker Engine installed" && return 0
+  install_docker_static && ok "Docker Engine installed" && return 0
+  die "Docker could not be installed. Install Docker Engine 24+ manually, then run this script again."
 }
 
 ensure_compose() {
-  step "Preparing Docker Compose"
-  if probe_compose; then
-    [[ "${COMPOSE_CMD}" == "docker compose" ]] \
-      && ok "Docker Compose v2 is available" \
-      || note "using the standalone docker-compose binary"
+  if docker compose version >/dev/null 2>&1 || have docker-compose; then
+    ok "Docker Compose is available"
     return 0
   fi
-  if ! start_docker_daemon; then
-    die "the Docker daemon is not running; start it and run this script again"
-  fi
-  note "installing the Compose v2 plugin"
-  case "${PKG_MANAGER}" in
-    apt)  pkg_install docker-compose-plugin || pkg_install docker-compose-v2 || warn "the Compose plugin package is unavailable" ;;
-    dnf|yum) pkg_install docker-compose-plugin || pkg_install docker-compose || warn "the Compose plugin package is unavailable" ;;
-    apk)  pkg_install docker-cli-compose || warn "the Compose plugin package is unavailable" ;;
-    *)    : ;;
+  info "Installing the Docker Compose v2 plugin"
+  local arch version url tmp
+  case "$(uname -m)" in
+    x86_64) arch="x86_64" ;;
+    aarch64|arm64) arch="aarch64" ;;
+    *) arch="x86_64" ;;
   esac
-  if ! probe_compose; then
-    note "installing the standalone Compose v2 binary"
-    install_compose_standalone || warn "the standalone Compose binary could not be downloaded"
-  fi
-  probe_compose \
-    || die "Docker Compose is still missing; install docker-compose-plugin and run this script again"
-  ok "Docker Compose is available (${COMPOSE_CMD})"
-}
-
-bootstrap_host() {
-  # Prepares the host completely: packages, Docker Engine, Compose plugin.
-  # Runs before the menu is shown so the operator never sees a menu on a host
-  # that cannot run the stack yet.
-  if [[ "${BOOTSTRAP_DONE:-0}" == "1" ]]; then
+  version="${COMPOSE_VERSION:-v2.29.7}"
+  tmp="/usr/local/lib/docker/cli-plugins"
+  mkdir -p "$tmp"
+  url="https://github.com/docker/compose/releases/download/${version}/docker-compose-linux-${arch}"
+  if curl -fsSL --connect-timeout 20 "$url" -o "${tmp}/docker-compose"; then
+    chmod 0755 "${tmp}/docker-compose"
+    ok "Docker Compose installed"
     return 0
   fi
-  detect_host
-  ensure_base_packages
-  install_docker
-  ensure_compose
-  detect_compose || die "Docker Compose is required"
-  BOOTSTRAP_DONE=1
-  ok "the host is ready for PlugLMS"
+  die "Docker Compose could not be installed. Install the Compose v2 plugin manually, then run this script again."
 }
 
-preflight() {
-  step "Checking prerequisites"
-  local missing=() c
-  for c in bash sed grep awk head tr base64 od mktemp date curl; do
-    have "$c" || missing+=("$c")
-  done
-  if [[ "${#missing[@]}" -gt 0 ]]; then
-    die "missing required commands: ${missing[*]}; install them and run this script again"
-  fi
-  have docker || die "Docker is not installed; re-run the script so it can be installed"
-  have jq || note "jq is unavailable; the script falls back to grep/sed for JSON."
-  ok "prerequisites are satisfied"
-}
+# ── release files (compose.yml / install.sh of a tag) ───────────────────────
+release_ref() { printf 'v%s' "$1"; }
 
-# ---------------------------------------------------------------------------
-# PostgreSQL on the host
-# ---------------------------------------------------------------------------
-# PostgreSQL is installed like any other server program: the distribution
-# package manager installs it, the host runs it as a service and the installer
-# creates the application role and database. The application container only
-# talks to it over 127.0.0.1, so no database image has to be pulled from a
-# registry and no data volume has to be managed by Docker.
-
-# Percent-encodes a value for use in a database URL.
-url_encode() {
-  local raw="$1"
-  if have jq; then
-    printf '%s' "${raw}" | jq -sRr @uri
-    return 0
-  fi
-  local out="" i c
-  for (( i = 0; i < ${#raw}; i++ )); do
-    c="${raw:i:1}"
-    case "${c}" in
-      [A-Za-z0-9.~_-]) out+="${c}" ;;
-      *) out+=$(printf '%%%02X' "'${c}") ;;
-    esac
-  done
-  printf '%s' "${out}"
-}
-
-# Decodes a percent-encoded value taken from a database URL.
-url_decode() {
-  local raw="$1" out="" i hex
-  raw="${raw//+/ }"
-  for (( i = 0; i < ${#raw}; i++ )); do
-    if [[ "${raw:i:1}" == "%" && "${raw:i+1:2}" =~ ^[0-9A-Fa-f]{2}$ ]]; then
-      printf -v hex '%b' "\\x${raw:i+1:2}"
-      out+="${hex}"
-      i=$((i + 2))
+fetch_to_file() {
+  # fetch_to_file <remote relative path> <destination> <git ref>
+  local remote="$1" dest="$2" ref="$3" url tmp
+  tmp="$(mktemp)"
+  for url in \
+    "${RAW_BASE}/${ref}/${remote}" \
+    "${API_BASE}/contents/${remote}?ref=${ref}"; do
+    if [[ "$url" == "${API_BASE}"* ]]; then
+      if curl -fsSL --connect-timeout 15 -H "Accept: application/vnd.github.raw" "$url" -o "$tmp"; then
+        if [ -s "$tmp" ] && ! grep -q '"type": *"file"' "$tmp"; then
+          mv "$tmp" "$dest"; return 0
+        fi
+      fi
     else
-      out+="${raw:i:1}"
+      if curl -fsSL --connect-timeout 15 "$url" -o "$tmp" && [ -s "$tmp" ]; then
+        mv "$tmp" "$dest"; return 0
+      fi
     fi
   done
-  printf '%s' "${out}"
-}
-
-# Quotes a value as a SQL string literal.
-sql_quote() {
-  local s="$1"
-  s="${s//\'/\'\'}"
-  printf "'%s'" "${s}"
-}
-
-# Splits a PostgreSQL URL into its parts (DB_URL_USER, DB_URL_PASSWORD,
-# DB_URL_HOST, DB_URL_PORT, DB_URL_NAME).
-parse_database_url() {
-  local url="$1" rest userinfo hostport name
-  DB_URL_USER=""; DB_URL_PASSWORD=""; DB_URL_HOST=""; DB_URL_PORT=""; DB_URL_NAME=""
-  [[ -n "${url}" ]] || return 0
-  rest="${url#*://}"
-  rest="${rest%%\?*}"
-  userinfo=""
-  if [[ "${rest}" == *"@"* ]]; then
-    # The password may contain an unencoded '@', so the user information ends
-    # at the last '@' of the URL.
-    userinfo="${rest%@*}"
-    rest="${rest##*@}"
-  fi
-  if [[ "${userinfo}" == *":"* ]]; then
-    DB_URL_USER="$(url_decode "${userinfo%%:*}")"
-    DB_URL_PASSWORD="$(url_decode "${userinfo#*:}")"
-  else
-    DB_URL_USER="$(url_decode "${userinfo}")"
-  fi
-  hostport="${rest%%/*}"
-  if [[ "${rest}" == *"/"* ]]; then
-    name="${rest#*/}"
-  else
-    name=""
-  fi
-  if [[ "${hostport}" == *":"* ]]; then
-    DB_URL_HOST="${hostport%%:*}"
-    DB_URL_PORT="${hostport##*:}"
-  else
-    DB_URL_HOST="${hostport}"
-  fi
-  DB_URL_NAME="$(url_decode "${name}")"
-}
-
-# True when the local PostgreSQL server accepts connections.
-postgres_ready() {
-  have pg_isready || return 1
-  pg_isready -h "${DB_HOST}" -p "${DB_PORT}" -q >/dev/null 2>&1
-}
-
-# Starts the PostgreSQL service with whichever init system the host uses.
-start_postgres_service() {
-  local rc=0
-  # The RHEL family keeps the data directory in a separate setup step.
-  if have postgresql-setup; then
-    postgresql-setup initdb >/dev/null 2>&1 || true
-  fi
-  if have systemctl; then
-    systemctl enable postgresql >/dev/null 2>&1 || true
-    systemctl start postgresql >/dev/null 2>&1 && return 0
-    rc=$?
-  fi
-  if have service; then
-    service postgresql start >/dev/null 2>&1 && return 0
-    rc=$?
-  fi
-  if have pg_ctlcluster; then
-    local ver
-    for ver in 16 15 14 13 12; do
-      pg_ctlcluster "${ver}" main start >/dev/null 2>&1 && return 0
-    done
-  fi
-  return "${rc}"
-}
-
-# Waits until the local PostgreSQL server accepts connections.
-wait_for_postgres() {
-  local i=0
-  while (( i < 30 )); do
-    postgres_ready && return 0
-    sleep 2
-    i=$((i + 1))
-  done
+  rm -f "$tmp"
   return 1
 }
 
-# Runs a SQL file as the PostgreSQL superuser. The database is optional: the
-# superuser connects to the default database when it is not given.
-psql_as_postgres() {
-  local file="$1" db="${2:-}" rc=0
-  local db_args=()
-  [[ -n "${db}" ]] && db_args=(-d "${db}")
-  local db_arg=""
-  [[ -n "${db}" ]] && db_arg="-d ${db}"
-  if [[ "$(id -un)" == "postgres" ]]; then
-    psql -v ON_ERROR_STOP=1 -t -A ${db_args[@]+"${db_args[@]}"} -f "${file}" || rc=$?
-  elif have runuser && id postgres >/dev/null 2>&1; then
-    runuser -u postgres -- psql -v ON_ERROR_STOP=1 -t -A ${db_args[@]+"${db_args[@]}"} -f "${file}" || rc=$?
-  elif have su && id postgres >/dev/null 2>&1; then
-    su postgres -s /bin/sh -c "psql -v ON_ERROR_STOP=1 -t -A ${db_arg} -f '${file}'" || rc=$?
-  else
-    err "cannot run PostgreSQL commands as the postgres user"
-    return 1
-  fi
-  return "${rc}"
-}
-
-# Runs one SQL statement as the PostgreSQL superuser and prints its output.
-psql_query_as_postgres() {
-  local sql="$1" db="${2:-}" file rc=0 out=""
-  file="$(mktemp /tmp/pluglms-pgq-XXXXXX.sql)"
-  chmod 644 "${file}"
-  printf '%s\n' "${sql}" > "${file}"
-  out="$(psql_as_postgres "${file}" "${db}")" || rc=$?
-  rm -f "${file}"
-  [[ "${rc}" -eq 0 ]] || return "${rc}"
-  printf '%s' "${out}"
-}
-
-# Creates (or updates) the application role and the application database.
-ensure_database_objects() {
-  local db_user db_pass db_name role_q pass_q db_q file
-  db_user="$(env_get POSTGRES_USER)"; db_user="${db_user:-pluglms}"
-  db_name="$(env_get POSTGRES_DB)"; db_name="${db_name:-pluglms}"
-  db_pass="$(env_get POSTGRES_PASSWORD)"
-  if [[ -z "${db_pass}" ]]; then
-    err "POSTGRES_PASSWORD is empty in ${ENV_FILE}; the database role cannot be created"
-    return 1
-  fi
-  if ! printf '%s' "${db_user}" | grep -Eq '^[A-Za-z_][A-Za-z0-9_$]*$'; then
-    err "invalid PostgreSQL user name: ${db_user}"
-    return 1
-  fi
-  if ! printf '%s' "${db_name}" | grep -Eq '^[A-Za-z_][A-Za-z0-9_$]*$'; then
-    err "invalid PostgreSQL database name: ${db_name}"
-    return 1
-  fi
-  role_q="$(sql_quote "${db_user}")"
-  pass_q="$(sql_quote "${db_pass}")"
-  db_q="$(sql_quote "${db_name}")"
-
-  file="$(mktemp /tmp/pluglms-pg-XXXXXX.sql)"
-  chmod 644 "${file}"
-  {
-    printf 'DO $pluglms$\n'
-    printf 'BEGIN\n'
-    printf '  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN\n' "${role_q}"
-    printf '    CREATE ROLE %s LOGIN PASSWORD %s;\n' "${db_user}" "${pass_q}"
-    printf '  ELSE\n'
-    printf '    ALTER ROLE %s LOGIN PASSWORD %s;\n' "${db_user}" "${pass_q}"
-    printf '  END IF;\n'
-    printf 'END\n'
-    printf '$pluglms$;\n'
-  } > "${file}"
-  if ! psql_as_postgres "${file}"; then
-    rm -f "${file}"
-    err "the PostgreSQL role ${db_user} could not be created"
-    return 1
-  fi
-  rm -f "${file}"
-
-  # CREATE DATABASE cannot run inside a transaction, so it is issued directly.
-  if [[ "$(psql_query_as_postgres "SELECT 1 FROM pg_database WHERE datname = ${db_q};" | tr -d '[:space:]')" != "1" ]]; then
-    file="$(mktemp /tmp/pluglms-pg-XXXXXX.sql)"
-    chmod 644 "${file}"
-    printf 'CREATE DATABASE %s OWNER %s;\n' "${db_name}" "${db_user}" > "${file}"
-    if ! psql_as_postgres "${file}"; then
-      rm -f "${file}"
-      err "the PostgreSQL database ${db_name} could not be created"
-      return 1
-    fi
-    rm -f "${file}"
-  fi
-
-  file="$(mktemp /tmp/pluglms-pg-XXXXXX.sql)"
-  chmod 644 "${file}"
-  printf 'GRANT ALL ON SCHEMA public TO %s;\n' "${db_user}" > "${file}"
-  if ! psql_as_postgres "${file}"; then
-    rm -f "${file}"
-    warn "the public schema of ${db_name} could not be granted to ${db_user}"
-    return 1
-  fi
-  rm -f "${file}"
-  ok "the PostgreSQL role ${db_user} and database ${db_name} are ready"
-}
-
-# Makes sure the application can connect with its password, over the loopback
-# interface and from the private Docker networks. Some distributions ship an
-# "ident" rule for 127.0.0.1, which would reject the password authentication of
-# the application.
-#
-# The access rules are backed up before they are changed: a hand-edited rule
-# that breaks the access can only be restored from that copy. A failed backup
-# aborts the change.
-ensure_pg_hba_rule() {
-  local db_user db_name hba_file line tmp cidr missing_rule=0
-  db_user="$(env_get POSTGRES_USER)"; db_user="${db_user:-pluglms}"
-  db_name="$(env_get POSTGRES_DB)"; db_name="${db_name:-pluglms}"
-  hba_file="$(psql_query_as_postgres "SHOW hba_file;" 2>/dev/null | tr -d '[:space:]')"
-  [[ -n "${hba_file}" && -f "${hba_file}" ]] || return 0
-  backup_pg_hba || return 1
-  line="host ${db_name} ${db_user} 127.0.0.1/32 md5"
-  grep -qF "${line}" "${hba_file}" || missing_rule=1
-  while read -r cidr; do
-    [[ -n "${cidr}" ]] || continue
-    line="host ${db_name} ${db_user} ${cidr} md5"
-    grep -qF "${line}" "${hba_file}" || missing_rule=1
-  done < <(docker_network_cidrs)
-  [[ "${missing_rule}" == "1" ]] || return 0
-  tmp="$(mktemp)"
-  {
-    printf '# PlugLMS installer: password access for the application role\n'
-    printf 'host %s %s 127.0.0.1/32 md5\n' "${db_name}" "${db_user}"
-    while read -r cidr; do
-      [[ -n "${cidr}" ]] || continue
-      printf 'host %s %s %s md5\n' "${db_name}" "${db_user}" "${cidr}"
-    done < <(docker_network_cidrs)
-    cat "${hba_file}"
-  } > "${tmp}"
-  if ! cat "${tmp}" > "${hba_file}"; then
-    rm -f "${tmp}"
-    err "the PostgreSQL access rules ${hba_file} could not be written"
-    return 1
-  fi
-  rm -f "${tmp}"
-  psql_query_as_postgres "SELECT pg_reload_conf();" >/dev/null 2>&1 || true
-  ok "the PostgreSQL access rules for ${db_user} now cover the Docker networks (${hba_file})"
-}
-
-# Installs the PostgreSQL server package (host install, not a container).
-install_postgres_server() {
-  step "Installing PostgreSQL"
-  case "${PKG_MANAGER}" in
-    apt)
-      # PostgreSQL 16 is preferred when the distribution repository offers it.
-      local candidate=""
-      candidate="$(apt-cache policy postgresql-16 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
-      if [[ -n "${candidate}" && "${candidate}" != "(none)" ]]; then
-        pkg_install postgresql-16 && return 0
-      fi
-      pkg_install postgresql
-      ;;
-    dnf|yum) pkg_install postgresql-server postgresql ;;
-    apk)     pkg_install postgresql postgresql-client ;;
-    *) err "no supported package manager; install PostgreSQL manually"; return 1 ;;
-  esac
-}
-
-# Installs the PostgreSQL client tools (psql, pg_dump).
-install_postgres_client() {
-  case "${PKG_MANAGER}" in
-    apt) pkg_install postgresql-client ;;
-    dnf|yum) pkg_install postgresql ;;
-    apk) pkg_install postgresql-client ;;
-    *) : ;;
-  esac
-}
-
-# Prepares the database: host package, running service and database objects.
-ensure_database() {
-  step "Preparing PostgreSQL"
-  install_postgres_client || warn "the PostgreSQL client tools could not be installed; backups may not work"
-  if [[ "${DB_EXTERNAL}" == "1" ]]; then
-    note "DATABASE_URL points to a PostgreSQL server outside this host; the local service is not managed"
+fetch_release_file() {
+  # fetch_release_file <remote relative path> <destination> <tag>
+  local remote="$1" dest="$2" tag="$3" ref
+  ref="$(release_ref "$tag")"
+  if fetch_to_file "$remote" "$dest" "$ref"; then
     return 0
   fi
-  install_postgres_server || die "PostgreSQL could not be installed on this host"
-  if ! postgres_ready; then
-    info "starting the PostgreSQL service"
-    start_postgres_service || true
-    if ! wait_for_postgres; then
-      err "the PostgreSQL service did not accept connections on ${DB_HOST}:${DB_PORT}"
-      if have journalctl; then
-        note "recent PostgreSQL logs:"
-        journalctl -u postgresql --no-pager -n 30 2>/dev/null || true
-      fi
-      return 1
-    fi
+  # fall back to the copy that ships next to this script
+  local local_copy
+  local_copy="$(dirname "${BASH_SOURCE[0]}")/$(basename "$remote")"
+  if [ -f "$local_copy" ]; then
+    cp "$local_copy" "$dest"
+    warn "Download failed; using the local copy of $(basename "$remote")"
+    return 0
   fi
-  ok "PostgreSQL is running on ${DB_HOST}:${DB_PORT}"
-  ensure_database_objects || die "the application database could not be prepared"
-  # The containers reach PostgreSQL through the Docker bridge gateway, so the
-  # server has to listen there and the access rules have to allow it.
-  ensure_postgres_listen_addresses || die "PostgreSQL could not be prepared for the Docker bridge"
-  ensure_pg_hba_rule || die "the PostgreSQL access rules could not be prepared"
+  return 1
 }
 
-# Reads DATABASE_URL, decides between the local and an external database and
-# repairs an .env written by an older installer (host "db").
-normalize_database_target() {
-  local url host user pass name port enc_pass new_url
-  url="$(env_get DATABASE_URL)"
-  [[ -n "${url}" ]] || return 0
-  # An .env written by an older installer can still carry a database image
-  # reference; the database is a host package now, so the key is dropped.
-  [[ -n "$(env_get POSTGRES_IMAGE)" ]] && env_unset POSTGRES_IMAGE
-  parse_database_url "${url}"
-  host="${DB_URL_HOST}"
-  user="${DB_URL_USER}"
-  pass="${DB_URL_PASSWORD}"
-  name="${DB_URL_NAME}"
-  port="${DB_URL_PORT}"
-  case "${host}" in
-    ""|db|localhost|127.0.0.1|::1)
-      DB_EXTERNAL=0
-      ;;
-    *)
-      DB_EXTERNAL=1
-      note "DATABASE_URL points to the external PostgreSQL server '${host}'; the local database is not managed"
-      return 0
-      ;;
-  esac
-  # The local database is the only supported target: the host name of the
-  # connection is always the loopback interface.
-  if [[ "${host}" != "${DB_HOST}" || "${port}" != "${DB_PORT}" ]]; then
-    note "the database host in ${ENV_FILE} is updated from '${host:-unknown}' to ${DB_HOST}"
+fetch_compose_file() {
+  # fetch_compose_file <tag>
+  local tag="$1" tmp
+  tmp="$(mktemp)"
+  if fetch_release_file "deploy/compose.yml" "$tmp" "$tag"; then
+    mv "$tmp" "$COMPOSE_FILE"
+    ok "Stack definition loaded for ${tag}"
+    return 0
   fi
-  env_set POSTGRES_USER "${user:-pluglms}"
-  env_set POSTGRES_DB "${name:-pluglms}"
-  [[ -n "${pass}" ]] && env_set POSTGRES_PASSWORD "${pass}"
-  enc_pass="$(url_encode "${pass:-$(env_get POSTGRES_PASSWORD)}")"
-  new_url="postgresql://$(url_encode "${user:-pluglms}"):${enc_pass}@${DB_HOST}:${DB_PORT}/${name:-pluglms}?schema=public"
-  if [[ "${new_url}" != "${url}" ]]; then
-    env_set DATABASE_URL "${new_url}"
-    note "DATABASE_URL in ${ENV_FILE} now points to the local PostgreSQL service"
-  fi
+  rm -f "$tmp"
+  return 1
 }
 
-# ---------------------------------------------------------------------------
-# release discovery
-# ---------------------------------------------------------------------------
-# The image tag of an update is derived from the latest published release of
-# the repository, so the installer never deploys an outdated image by accident.
-# The pinned DEFAULT_TAG is only the fallback when GitHub cannot be reached.
-derive_release_tag() {
-  local json tag
-  json="$(curl_ -H 'Accept: application/vnd.github+json' \
-        "https://api.github.com/repos/${RELEASE_REPO}/releases?per_page=10" 2>/dev/null || true)"
-  [[ -n "${json}" ]] || return 1
-  if have jq; then
-    tag="$(printf '%s' "${json}" | jq -r '[.[] | select(.draft == false)][0].tag_name // empty' 2>/dev/null || true)"
-  else
-    # The fallback parses the same JSON without jq: the objects are split on
-    # their opening brace and only a published (not drafted) release is taken,
-    # exactly like the jq branch above.
-    tag="$(printf '%s' "${json}" | tr '{' '\n' | awk '
-      /"draft"[[:space:]]*:[[:space:]]*false/ {
-        if (match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-          value = substr($0, RSTART, RLENGTH)
-          sub(/^"tag_name"[[:space:]]*:[[:space:]]*"/, "", value)
-          sub(/"$/, "", value)
-          print value
-          exit
-        }
-      }' 2>/dev/null || true)"
-  fi
-  [[ -n "${tag}" ]] || return 1
+# ── release metadata ────────────────────────────────────────────────────────
+latest_release_tag() {
+  # the newest published release, prereleases included
+  local body tag
+  body="$(curl -fsSL --connect-timeout 15 "${API_BASE}/releases?per_page=10" 2>/dev/null || true)"
+  tag="$(printf '%s' "$body" | tr ',' '\n' | sed -n 's/.*"tag_name" *: *"\([^"]*\)".*/\1/p' | head -n 1)"
+  [ -n "$tag" ] || return 1
   printf '%s' "${tag#v}"
 }
 
-# The gateway address of the Docker bridge. The containers reach the host
-# services (PostgreSQL) through it.
-docker_gateway_ip() {
-  local ip
-  ip="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null | head -n 1 || true)"
-  if [[ -z "${ip}" ]]; then
-    ip="$(docker network inspect pluglms_default --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null | head -n 1 || true)"
+release_notes() {
+  local tag="$1" body
+  body="$(curl -fsSL --connect-timeout 15 "${API_BASE}/releases/tags/$(release_ref "$tag")" 2>/dev/null || true)"
+  if [ -n "$body" ]; then
+    printf '%s' "$body" | sed -n '/"body" *: *"/,/"/p' | sed -e 's/\\r$//' -e 's/\\n/\n/g' -e 's/\\"/"/g' -e 's/^"body" *: *"//' -e 's/", *$//' | sed -n '1,40p'
   fi
-  [[ -n "${ip}" ]] || return 1
-  printf '%s' "${ip}"
 }
 
-# The private network ranges the containers may use. Docker allocates them from
-# 172.16.0.0/12 by default; the detected bridge subnet is added when the host
-# uses a different pool.
-docker_network_cidrs() {
-  local subnet
-  printf '172.16.0.0/12\n'
-  subnet="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Subnet}}' 2>/dev/null | head -n 1 || true)"
-  if [[ -n "${subnet}" && "${subnet}" != "172.16.0.0/12" ]]; then
-    printf '%s\n' "${subnet}"
-  fi
-  return 0
-}
+# ── images ──────────────────────────────────────────────────────────────────
+app_image() { printf 'ghcr.io/%s/pluglms:%s' "$(env_get GHCR_OWNER)" "$1"; }
+tools_image() { printf 'ghcr.io/%s/pluglms-tools:%s' "$(env_get GHCR_OWNER)" "$1"; }
+db_image() { env_get POSTGRES_IMAGE; }
 
-# ---------------------------------------------------------------------------
-# PostgreSQL configuration
-# ---------------------------------------------------------------------------
-# Backs up a PostgreSQL configuration file before it is modified. The copy is
-# the only way back when a hand-edited rule breaks the access; a failed backup
-# aborts the change.
-backup_postgres_conf() {
-  local src="$1" label="${2:-configuration}" out dir
-  [[ -f "${src}" ]] || { err "the PostgreSQL ${label} file ${src} does not exist"; return 1; }
-  dir="${BACKUP_DIR}"
-  if ! mkdir -p "${dir}"; then
-    err "the backup directory ${dir} could not be created"
-    return 1
-  fi
-  out="${dir}/$(basename "${src}").$(date +%Y%m%d-%H%M%S).bak"
-  if ! cp -p "${src}" "${out}"; then
-    err "the PostgreSQL ${label} file ${src} could not be backed up to ${out}"
-    return 1
-  fi
-  ok "the PostgreSQL ${label} file was backed up to ${out}"
-}
-
-# Backs up the PostgreSQL access rules (pg_hba.conf) before they are changed.
-backup_pg_hba() {
-  local hba_file
-  hba_file="$(psql_query_as_postgres "SHOW hba_file;" 2>/dev/null | tr -d '[:space:]')"
-  [[ -n "${hba_file}" && -f "${hba_file}" ]] || return 0
-  backup_postgres_conf "${hba_file}" "access rules"
-}
-
-# Restarts the PostgreSQL service with whichever init system the host uses.
-restart_postgres_service() {
-  local rc=0
-  if have systemctl; then
-    systemctl restart postgresql >/dev/null 2>&1 && return 0
-    rc=$?
-  fi
-  if have service; then
-    service postgresql restart >/dev/null 2>&1 && return 0
-    rc=$?
-  fi
-  if have pg_ctlcluster; then
-    local ver
-    for ver in 16 15 14 13 12; do
-      pg_ctlcluster "${ver}" main restart >/dev/null 2>&1 && return 0
-    done
-  fi
-  return "${rc}"
-}
-
-# Makes sure PostgreSQL listens on the Docker bridge gateway, so the
-# containers can reach it. The configuration file is backed up first and a
-# failed backup aborts the change.
-ensure_postgres_listen_addresses() {
-  local gateway current conf_file tmp
-  gateway="$(docker_gateway_ip)" || gateway=""
-  [[ -n "${gateway}" ]] || return 0
-  current="$(psql_query_as_postgres "SHOW listen_addresses;" 2>/dev/null | tr -d '[:space:]')"
-  [[ -n "${current}" ]] || return 0
-  [[ "${current}" == "*" ]] && return 0
-  case ",${current}," in
-    *",${gateway},"*) return 0 ;;
+pull_image() {
+  # pull_image <image> ; tries the GHCR mirror first, then Docker Hub
+  local image="$1" fallback=""
+  case "$image" in
+    ghcr.io/*/pluglms-postgres:*) fallback="postgres:${image##*:}" ;;
   esac
-  conf_file="$(psql_query_as_postgres "SHOW config_file;" 2>/dev/null | tr -d '[:space:]')"
-  if [[ -z "${conf_file}" || ! -f "${conf_file}" ]]; then
-    err "the PostgreSQL configuration file could not be located"
-    return 1
-  fi
-  backup_postgres_conf "${conf_file}" "configuration" || return 1
-  tmp="$(mktemp)"
-  {
-    printf '\n# PlugLMS installer: allow the Docker containers to reach PostgreSQL\n'
-    printf "listen_addresses = '%s, %s'\n" "${current}" "${gateway}"
-    cat "${conf_file}"
-  } > "${tmp}"
-  if ! cat "${tmp}" > "${conf_file}"; then
-    rm -f "${tmp}"
-    err "the PostgreSQL configuration file ${conf_file} could not be written"
-    return 1
-  fi
-  rm -f "${tmp}"
-  restart_postgres_service || { err "the PostgreSQL service could not be restarted after the configuration change"; return 1; }
-  wait_for_postgres || { err "PostgreSQL did not accept connections after the configuration change"; return 1; }
-  ok "PostgreSQL now listens on ${gateway} as well"
-}
-
-# ---------------------------------------------------------------------------
-# container database URL and super-admin credential
-# ---------------------------------------------------------------------------
-# DATABASE_URL for the containers: the same database, addressed through the
-# Docker bridge gateway instead of the loopback interface.
-ensure_container_database_url() {
-  local gateway url user pass name port enc_pass new_url
-  url="$(env_get DATABASE_URL)"
-  [[ -n "${url}" ]] || { err "DATABASE_URL is empty in ${ENV_FILE}"; return 1; }
-  if [[ "${DB_EXTERNAL}" == "1" ]]; then
-    # An external database is reachable from the containers as it is.
-    if [[ "$(env_get DATABASE_URL_CONTAINER)" != "${url}" ]]; then
-      env_set DATABASE_URL_CONTAINER "${url}"
-    fi
+  if docker pull "$image"; then
     return 0
   fi
-  gateway="$(docker_gateway_ip)" || gateway=""
-  if [[ -z "${gateway}" ]]; then
-    err "the Docker bridge gateway could not be determined; the containers cannot reach PostgreSQL"
-    return 1
-  fi
-  parse_database_url "${url}"
-  user="${DB_URL_USER:-pluglms}"
-  pass="${DB_URL_PASSWORD:-$(env_get POSTGRES_PASSWORD)}"
-  name="${DB_URL_NAME:-pluglms}"
-  port="${DB_URL_PORT:-${DB_PORT}}"
-  enc_pass="$(url_encode "${pass}")"
-  new_url="postgresql://$(url_encode "${user}"):${enc_pass}@${gateway}:${port}/${name}?schema=public"
-  if [[ "$(env_get DATABASE_URL_CONTAINER)" != "${new_url}" ]]; then
-    env_set DATABASE_URL_CONTAINER "${new_url}"
-    note "DATABASE_URL_CONTAINER in ${ENV_FILE} points to the Docker bridge gateway (${gateway})"
-  fi
-}
-
-# Encrypts a password with the tools image and prints the encrypted payload.
-encrypt_super_admin_password() {
-  local plain="$1" out_file payload
-  out_file="$(mktemp)"
-  # The password is exported, not passed on the command line: the value must
-  # not show up in the process list.
-  if ! ( export NEW_SUPER_ADMIN_PASSWORD="${plain}"; \
-         compose run --rm -T -e NEW_SUPER_ADMIN_PASSWORD migrate \
-           node scripts/rotate-super-admin-password.js --encrypt-only ) > "${out_file}" 2>&1; then
-    cat "${out_file}" >&2
-    rm -f "${out_file}"
-    return 1
-  fi
-  payload="$(sed -n 's/^ENCRYPTED=//p' "${out_file}" | head -n 1)"
-  rm -f "${out_file}"
-  [[ -n "${payload}" ]] || return 1
-  printf '%s' "${payload}"
-}
-
-# Makes sure the .env holds the super-admin password in encrypted form. A
-# plain value (an .env written by an older installer) is encrypted once and
-# then removed from the file.
-ensure_super_admin_credential() {
-  local plain encrypted payload
-  encrypted="$(env_get SUPER_ADMIN_PASSWORD_ENCRYPTED)"
-  plain="$(env_get SUPER_ADMIN_PASSWORD)"
-  if [[ -n "${encrypted}" ]]; then
-    if [[ -n "${plain}" ]]; then
-      env_unset SUPER_ADMIN_PASSWORD
-      note "the plain super-admin password was removed from ${ENV_FILE}"
-    fi
-    return 0
-  fi
-  [[ -n "${plain}" ]] || die "no super-admin password is configured; set SUPER_ADMIN_PASSWORD_ENCRYPTED in ${ENV_FILE}"
-  payload="$(encrypt_super_admin_password "${plain}")" || die "the super-admin password could not be encrypted"
-  env_set SUPER_ADMIN_PASSWORD_ENCRYPTED "${payload}"
-  env_unset SUPER_ADMIN_PASSWORD
-  ok "the super-admin password is stored encrypted in ${ENV_FILE}"
-  if [[ "${ADMIN_PASSWORD_GENERATED:-0}" == "1" ]]; then
-    printf '\n'
-    printf ' Super-admin password (shown once, store it now): %s\n' "${plain}"
-    printf '\n'
-    ADMIN_PASSWORD_GENERATED=0
-  fi
-}
-
-# Replaces the super-admin password: the new password is applied in the
-# database and stored encrypted in the .env.
-do_rotate_password() {
-  step "Rotating the super-admin password"
-  bootstrap_host
-  preflight
-  [[ -f "${ENV_FILE}" ]] || die "no ${ENV_FILE} found; run the installer first"
-  detect_compose || die "Docker Compose is required"
-  # The rotation runs the tools image of the deployed release: the tag comes
-  # from the .env, so the pinned release is not replaced by the default tag.
-  IMAGE_TAG="$(env_get IMAGE_TAG)"
-  normalize_image_owner
-  normalize_database_target
-  ensure_container_database_url || die "the database URL for the containers could not be prepared"
-  APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
-  ensure_runtime_config
-  ensure_database || die "PostgreSQL could not be prepared on this host"
-  fetch_image || die "the configured image tag could not be pulled"
-  local new_pass="" generated=0 out_file payload
-  if interactive; then
-    prompt_password new_pass "New super-admin password (blank to generate one)"
-  fi
-  if [[ -z "${new_pass}" ]]; then
-    new_pass="$(rand_password)"
-    generated=1
-  fi
-  out_file="$(mktemp)"
-  # The password is exported, not passed on the command line: the value must
-  # not show up in the process list.
-  if ! ( export NEW_SUPER_ADMIN_PASSWORD="${new_pass}"; \
-         compose run --rm -T -e NEW_SUPER_ADMIN_PASSWORD migrate \
-           node scripts/rotate-super-admin-password.js --apply ) > "${out_file}" 2>&1; then
-    cat "${out_file}" >&2
-    rm -f "${out_file}"
-    die "the super-admin password could not be rotated"
-  fi
-  payload="$(sed -n 's/^ENCRYPTED=//p' "${out_file}" | head -n 1)"
-  rm -f "${out_file}"
-  [[ -n "${payload}" ]] || die "the password rotation did not return an encrypted password"
-  env_set SUPER_ADMIN_PASSWORD_ENCRYPTED "${payload}"
-  env_unset SUPER_ADMIN_PASSWORD
-  ok "the super-admin password was rotated and stored encrypted in ${ENV_FILE}"
-  if [[ "${generated}" == "1" ]]; then
-    printf '\n'
-    printf ' New super-admin password (shown once, store it now): %s\n' "${new_pass}"
-    printf '\n'
-  fi
-  note "the new password is used from the next login on"
-}
-
-# ---------------------------------------------------------------------------
-# stack lifecycle
-# ---------------------------------------------------------------------------
-app_container_id() {
-  docker ps --filter "label=com.docker.compose.project=pluglms" \
-            --filter "label=com.docker.compose.service=app" \
-            --format '{{.ID}}' | head -n 1
-}
-
-# The ID of the compose container of a service, including stopped ones.
-service_container_id() {
-  docker ps -a --filter "label=com.docker.compose.project=pluglms" \
-                 --filter "label=com.docker.compose.service=${1}" \
-                 --format '{{.ID}}' | head -n 1
-}
-
-# The docker state of a service container: created, running, exited, dead...
-service_container_state() {
-  local cid
-  cid="$(service_container_id "${1}")"
-  [[ -n "${cid}" ]] || { printf 'absent'; return 0; }
-  docker inspect --format '{{.State.Status}}' "${cid}" 2>/dev/null || printf 'unknown'
-}
-
-
-# Pulls the application and the tools image of a tag. The .env is not touched:
-# the rollback pulls the target image before it restores the database, and the
-# tag may only change when the restore succeeded.
-pull_release_images() {
-  local tag="${1:-${IMAGE_TAG:-${DEFAULT_TAG}}}" owner repo tools_repo tag_lc
-  owner="$(lowercase "${GHCR_OWNER:-${DEFAULT_GHCR_OWNER}}")"
-  repo="ghcr.io/${owner}/pluglms"
-  tools_repo="ghcr.io/${owner}/pluglms-tools"
-  tag_lc="$(lowercase "${tag}")"
-  info "image: ${repo}:${tag}"
-  if ! docker pull "${repo}:${tag}"; then
-    # The release tags are published in lowercase; an older .env may still carry
-    # a mixed-case tag, so retry once with the normalized tag before failing.
-    if [[ "${tag_lc}" != "${tag}" ]]; then
-      warn "tag '${tag}' could not be pulled; retrying with '${tag_lc}'"
-      if docker pull "${repo}:${tag_lc}"; then
-        tag="${tag_lc}"
-      else
-        err "could not pull ${repo}:${tag}"
-        note "check that the release tag exists and that the host can reach ghcr.io"
-        return 1
-      fi
-    else
-      err "could not pull ${repo}:${tag}"
-      note "check that the release tag exists and that the host can reach ghcr.io"
-      return 1
-    fi
-  fi
-  ok "pulled ${repo}:${tag}"
-  RESOLVED_IMAGE_TAG="${tag}"
-  # The migrations and the seed run in the tools image, so it is pulled as
-  # well: a stack that cannot migrate must not start.
-  info "image: ${tools_repo}:${tag}"
-  if ! docker pull "${tools_repo}:${tag}"; then
-    err "could not pull ${tools_repo}:${tag}"
-    note "the migration image is missing; the stack cannot be started"
-    return 1
-  fi
-  ok "pulled ${tools_repo}:${tag}"
-  return 0
-}
-
-fetch_image() {
-  step "Pulling the release image"
-  local tag="${IMAGE_TAG:-${DEFAULT_TAG}}"
-  pull_release_images "${tag}" || return 1
-  sync_image_env "$(lowercase "${GHCR_OWNER:-${DEFAULT_GHCR_OWNER}}")" "${RESOLVED_IMAGE_TAG:-${tag}}"
-}
-
-start_stack() {
-  step "Starting the stack"
-  local output rc=0
-  output="$(COMPOSE_PROJECT_NAME=pluglms compose up -d 2>&1)" || rc=$?
-  if [[ -n "${output}" ]]; then
-    printf '%s\n' "${output}"
-  fi
-  if [[ "${rc}" -ne 0 ]]; then
-    err "docker compose could not start the stack (exit code ${rc})"
-    return 1
-  fi
-  # compose may report success even when an image could not be pulled, so the
-  # containers are checked directly before the script waits for the health.
-  local service state
-  for service in app; do
-    state="$(service_container_state "${service}")"
-    if [[ "${state}" != "running" && "${state}" != "created" && "${state}" != "restarting" ]]; then
-      err "the ${service} container is not running (state: ${state})"
-      COMPOSE_PROJECT_NAME=pluglms compose logs --tail 40 "${service}" || true
-      return 1
-    fi
-  done
-  # The migrations and the seed run in a one-shot container: a non-zero exit
-  # code means the schema or the seed failed and the app must not be used.
-  local migrate_state migrate_code
-  migrate_state="$(service_container_state migrate)"
-  if [[ "${migrate_state}" == "exited" ]]; then
-    migrate_code="$(docker inspect --format '{{.State.ExitCode}}' "$(service_container_id migrate)" 2>/dev/null || echo 1)"
-    if [[ "${migrate_code}" != "0" ]]; then
-      err "the migrations and the seed failed (exit code ${migrate_code})"
-      COMPOSE_PROJECT_NAME=pluglms compose logs --tail 40 migrate || true
-      return 1
-    fi
-    ok "the migrations and the seed finished successfully"
-  fi
-  ok "containers are starting"
-}
-
-wait_for_health() {
-  local url="http://127.0.0.1:${APP_PORT}${HEALTH_PATH}" deadline now status cid
-  deadline=$(( $(date +%s) + HEALTH_TIMEOUT_SECONDS ))
-  info "waiting for the app to become healthy (up to ${HEALTH_TIMEOUT_SECONDS}s)"
-  while :; do
-    now="$(date +%s)"
-    if [[ "${now}" -ge "${deadline}" ]]; then
-      err "the app did not become healthy within ${HEALTH_TIMEOUT_SECONDS}s"
-      note "recent container logs:"
-      COMPOSE_PROJECT_NAME=pluglms compose logs --tail 40 app || true
-      return 1
-    fi
-    cid="$(app_container_id)"
-    if [[ -n "${cid}" ]]; then
-      status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "${cid}" 2>/dev/null || echo unknown)"
-      if [[ "${status}" == "healthy" ]]; then
-        ok "the app is healthy: ${url}"
-        return 0
-      fi
-    fi
-    # A container that exited will never become healthy: fail now instead of
-    # waiting for the whole health timeout.
-    local service
-    for service in app; do
-      status="$(service_container_state "${service}")"
-      if [[ "${status}" == "exited" || "${status}" == "dead" ]]; then
-        err "the ${service} container stopped before the app became healthy (${status})"
-        note "recent container logs:"
-        COMPOSE_PROJECT_NAME=pluglms compose logs --tail 40 "${service}" || true
-        return 1
-      fi
-    done
-    if curl -fsSL "${url}" >/dev/null 2>&1; then
-      ok "the app is healthy: ${url}"
+  if [ -n "$fallback" ]; then
+    warn "Could not pull ${image}; trying ${fallback}"
+    if docker pull "$fallback"; then
+      env_set POSTGRES_IMAGE "$fallback"
+      sed -i "s|^image: .*pluglms-postgres:.*|image: ${fallback}|" "$COMPOSE_FILE" 2>/dev/null || true
       return 0
     fi
-    sleep "${HEALTH_POLL_SECONDS}"
-  done
+  fi
+  return 1
 }
 
-# ---------------------------------------------------------------------------
-# status and summary
-# ---------------------------------------------------------------------------
-show_status() {
-  step "PlugLMS status"
-  if ! detect_compose; then
-    err "Docker Compose is not available on this host"
+pull_images() {
+  local tag="$1"
+  info "Pulling the release images for ${tag}"
+  pull_image "$(app_image "$tag")" || die "The application image for ${tag} could not be pulled."
+  pull_image "$(tools_image "$tag")" || die "The tools image for ${tag} could not be pulled."
+  pull_image "$(db_image)" || die "The PostgreSQL image could not be pulled."
+  ok "Images are ready"
+}
+
+# ── database helpers (everything runs inside the database container) ────────
+db_user() { env_get POSTGRES_USER; }
+db_name() { env_get POSTGRES_DB; }
+
+db_psql() {
+  compose exec -T db psql -v ON_ERROR_STOP=1 -U "$(db_user)" -d "$(db_name)" "$@"
+}
+
+db_alive() {
+  compose exec -T db pg_isready -U "$(db_user)" -d "$(db_name)" >/dev/null 2>&1
+}
+
+wait_for_db() {
+  local i=0
+  while [ $i -lt "$DB_WAIT_ATTEMPTS" ]; do
+    if db_alive; then return 0; fi
+    i=$((i + 1)); sleep "$DB_WAIT_INTERVAL"
+  done
+  return 1
+}
+
+db_dump() {
+  # db_dump <destination file>
+  local dest="$1"
+  compose exec -T db pg_dump -U "$(db_user)" -d "$(db_name)" \
+    --clean --if-exists --no-owner --no-privileges > "$dest"
+}
+
+db_restore() {
+  # db_restore <source file> ; plain SQL or gzipped SQL
+  local src="$1"
+  [ -f "$src" ] || die "Backup file not found: ${src}"
+  case "$src" in
+    *.gz) gunzip -c "$src" | db_psql -f - ;;
+    *) db_psql -f - < "$src" ;;
+  esac
+}
+
+applied_migrations() {
+  db_psql -t -A -c \
+    "SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name;" \
+    2>/dev/null || true
+}
+
+image_migrations() {
+  # migration folders shipped in the tools image
+  local image
+  image="$(tools_image "${1:-$(env_get IMAGE_TAG)}")"
+  docker run --rm --entrypoint sh "$image" -c \
+    'ls -1 /app/prisma/migrations 2>/dev/null | grep -v "^$" || true' 2>/dev/null || true
+}
+
+# ── backups and rollback manifests ──────────────────────────────────────────
+new_backup() {
+  # new_backup <reason> ; sets BACKUP_FILE
+  local reason="$1" stamp
+  ensure_state_dirs
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  BACKUP_FILE="${BACKUP_DIR}/${stamp}-${reason}.sql"
+  info "Creating a database backup: $(basename "$BACKUP_FILE")" >&2
+  db_dump "$BACKUP_FILE" || die "The database backup failed; nothing was changed."
+  gzip -f "$BACKUP_FILE" 2>/dev/null || true
+  BACKUP_FILE="${BACKUP_FILE}.gz"
+  ok "Backup written: ${BACKUP_FILE}" >&2
+}
+
+list_backups() {
+  [ -d "$BACKUP_DIR" ] || return 0
+  find "$BACKUP_DIR" -maxdepth 1 -type f \( -name '*.sql' -o -name '*.sql.gz' \) 2>/dev/null | sort
+}
+
+resolve_backup_file() {
+  local candidate="$1" file
+  if [ -n "$candidate" ]; then
+    if [ -f "$candidate" ]; then printf '%s' "$candidate"; return 0; fi
+    file="$(find "$BACKUP_DIR" -maxdepth 1 -name "${candidate}*" -type f 2>/dev/null | sort | tail -n 1)"
+    if [ -n "$file" ]; then printf '%s' "$file"; return 0; fi
     return 1
   fi
-  COMPOSE_PROJECT_NAME=pluglms compose ps || true
-  local tag port admin
-  tag="$(env_get IMAGE_TAG)"
-  port="$(env_get APP_PORT)"
-  admin="$(env_get SUPER_ADMIN_USERNAME)"
-  info "configured image tag: ${tag:-unknown}"
-  info "configured app port: ${port:-unknown}"
-  info "super-admin username: ${admin:-unknown}"
-  if have pg_isready; then
-    if pg_isready -h "${DB_HOST}" -p "${DB_PORT}" -q >/dev/null 2>&1; then
-      info "PostgreSQL: accepting connections on ${DB_HOST}:${DB_PORT}"
-    else
-      warn "PostgreSQL: not accepting connections on ${DB_HOST}:${DB_PORT}"
-    fi
-  else
-    info "PostgreSQL: pg_isready is not installed on this host"
+  file="$(list_backups | tail -n 1)"
+  [ -n "$file" ] || return 1
+  printf '%s' "$file"
+}
+
+write_rollback_manifest() {
+  # write_rollback_manifest <from tag> <to tag> <backup file>
+  local from="$1" to="$2" backup="$3" manifest
+  ensure_state_dirs
+  manifest="${BACKUP_DIR}/rollback-${to}.manifest"
+  {
+    printf 'from_tag=%s\n' "$from"
+    printf 'to_tag=%s\n' "$to"
+    printf 'backup=%s\n' "$backup"
+    printf 'created_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  } > "$manifest"
+  ok "Rollback manifest written: $(basename "$manifest")"
+}
+
+BACKUP_FILE=""
+
+read_manifest_value() {
+  local manifest="$1" key="$2"
+  [ -f "$manifest" ] || return 1
+  sed -n "s/^${key}=//p" "$manifest" | tail -n 1
+}
+
+# ── the deployment .env ─────────────────────────────────────────────────────
+write_fresh_env() {
+  local tag="$1" password
+  password="$(random_password 24)"
+  cat > "$ENV_FILE" <<EOF
+# PlugLMS deployment configuration
+# Generated by deploy/install.sh v${INSTALLER_VERSION} on $(date -u +%Y-%m-%dT%H:%M:%SZ)
+NODE_ENV=production
+IMAGE_TAG=${tag}
+GHCR_OWNER=${DEFAULT_GHCR_OWNER}
+POSTGRES_IMAGE=ghcr.io/${DEFAULT_GHCR_OWNER}/pluglms-postgres:16-alpine
+POSTGRES_USER=pluglms
+POSTGRES_PASSWORD=$(random_alnum 28)
+POSTGRES_DB=pluglms
+APP_PORT=8080
+APP_BIND=0.0.0.0
+APP_ORIGIN=http://localhost:8080
+SETTINGS_ENCRYPTION_KEY=$(random_alnum 32)
+OTP_PEPPER=$(random_alnum 32)
+JWT_ACCESS_SECRET=$(random_alnum 48)
+JWT_REFRESH_SECRET=$(random_alnum 48)
+ALLOW_CONSOLE_SMS=true
+SMS_PROVIDER=console
+SUPER_ADMIN_USERNAME=admin
+SUPER_ADMIN_PHONE=
+SUPER_ADMIN_PASSWORD_ENCRYPTED=
+EOF
+  chmod 600 "$ENV_FILE"
+  SUPER_ADMIN_PLAIN_PASSWORD="$password"
+  ok "A new configuration was written to ${ENV_FILE}"
+}
+
+migrate_legacy_env() {
+  # migrate_legacy_env <legacy .env> <tag>
+  local legacy="$1" tag="$2" key value legacy_url
+  legacy_url="$(sed -n 's/^DATABASE_URL=//p' "$legacy" | tail -n 1 | sed "s/^'//; s/'$//")"
+  {
+    printf '# PlugLMS deployment configuration\n'
+    printf '# Migrated from the previous installer on %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'NODE_ENV=production\n'
+    printf 'IMAGE_TAG=%s\n' "$tag"
+    printf 'GHCR_OWNER=%s\n' "$DEFAULT_GHCR_OWNER"
+    printf 'POSTGRES_IMAGE=ghcr.io/%s/pluglms-postgres:16-alpine\n' "$DEFAULT_GHCR_OWNER"
+    printf 'POSTGRES_USER=pluglms\n'
+    printf 'POSTGRES_PASSWORD=%s\n' "$(random_alnum 28)"
+    printf 'POSTGRES_DB=pluglms\n'
+    printf 'APP_PORT=8080\n'
+    printf 'APP_BIND=0.0.0.0\n'
+  } > "$ENV_FILE"
+  # keep the secrets and the settings of the old deployment
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    value="${line#*=}"
+    case "$key" in
+      ""|\#*) continue ;;
+    esac
+    case "$key" in
+      NODE_ENV|IMAGE_TAG|GHCR_OWNER|POSTGRES_*|APP_*|DATABASE_URL|DATABASE_URL_CONTAINER) continue ;;
+    esac
+    env_set "$key" "$(printf '%s' "$value" | sed "s/^'//; s/'$//")"
+  done < <(grep -v '^[[:space:]]*#' "$legacy" | grep -v '^[[:space:]]*$')
+  if [ -n "$legacy_url" ]; then
+    env_set LEGACY_DATABASE_URL "$legacy_url"
   fi
+  chmod 600 "$ENV_FILE"
+  ok "The old configuration was migrated to ${ENV_FILE}"
+}
+
+ensure_database_url() {
+  # the application always talks to the database service, never to a host port
+  local user pass db expected current
+  user="$(env_get POSTGRES_USER)"
+  pass="$(env_get POSTGRES_PASSWORD)"
+  db="$(env_get POSTGRES_DB)"
+  expected="postgresql://${user}:$(url_encode "$pass")@db:5432/${db}?schema=public"
+  current="$(env_get DATABASE_URL)"
+  if [ "$current" != "$expected" ]; then
+    env_set DATABASE_URL "$expected"
+  fi
+}
+
+ensure_encrypted_admin_password() {
+  # encrypt a freshly generated password and store only the encrypted payload
+  local plain encrypted
+  plain="${SUPER_ADMIN_PLAIN_PASSWORD:-}"
+  [ -n "$plain" ] || return 0
+  env_set NEW_SUPER_ADMIN_PASSWORD "$plain"
+  encrypted="$(compose run --rm -T migrate node scripts/rotate-super-admin-password.js --encrypt-only 2>/dev/null | sed -n 's/^ENCRYPTED=//p' | tail -n 1)"
+  env_unset NEW_SUPER_ADMIN_PASSWORD
+  [ -n "$encrypted" ] || return 1
+  env_set SUPER_ADMIN_PASSWORD_ENCRYPTED "$encrypted"
+  env_unset SUPER_ADMIN_PASSWORD
+  return 0
+}
+
+legacy_env_file() {
+  # the previous installer kept the .env next to the project files and always
+  # addressed a PostgreSQL that ran on the host
+  local script_dir candidate
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  for candidate in "${script_dir}/.env" "/opt/pluglms/.env.old"; do
+    if [ -f "$candidate" ] &&
+       grep -q '^DATABASE_URL=' "$candidate" &&
+       ! grep -q '^POSTGRES_IMAGE=' "$candidate"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ── importing a legacy host database ────────────────────────────────────────
+import_from_url() {
+  # import_from_url <database url> ; dumps the source and loads it into the container database
+  local url="$1" scheme rest user pass host hostport port db file
+  scheme="${url%%://*}"
+  rest="${url#*://}"
+  rest="${rest%%\?*}"
+  user="$(printf '%s' "$rest" | cut -d: -f1)"
+  pass="$(printf '%s' "$rest" | cut -d: -f2 | cut -d@ -f1)"
+  hostport="$(printf '%s' "$rest" | sed 's|.*@||')"
+  host="$(printf '%s' "$hostport" | cut -d: -f1)"
+  port="$(printf '%s' "$hostport" | cut -s -d: -f2)"
+  db="$(printf '%s' "$rest" | sed 's|.*/||')"
+  [ -n "$port" ] || port=5432
+  user="$(url_decode "$user")"
+  pass="$(url_decode "$pass")"
+  [ -n "$host" ] && [ -n "$db" ] || die "The source database URL could not be parsed."
+
+  ensure_state_dirs
+  file="${BACKUP_DIR}/$(date -u +%Y%m%dT%H%M%SZ)-import.sql"
+  info "Dumping the source database ${host}:${port}/${db}"
+  if ! docker run --rm --network host -e PGPASSWORD="$pass" "$(db_image)" \
+      pg_dump -h "$host" -p "$port" -U "$user" -d "$db" \
+      --clean --if-exists --no-owner --no-privileges > "$file"; then
+    die "The source database could not be dumped; the target database was not changed."
+  fi
+  info "Loading the dump into the container database"
+  db_restore "$file" || die "The dump could not be loaded; the target database may be incomplete."
+  gzip -f "$file" 2>/dev/null || true
+  ok "The legacy data is now in the container database"
+}
+
+# ── health ──────────────────────────────────────────────────────────────────
+app_health() {
+  local port
+  port="$(env_get APP_PORT)"
+  curl -fsS --connect-timeout 3 "http://127.0.0.1:${port}${HEALTH_PATH}" >/dev/null 2>&1
+}
+
+wait_for_app() {
+  local i=0 port
+  port="$(env_get APP_PORT)"
+  while [ $i -lt "$HEALTH_ATTEMPTS" ]; do
+    if app_health; then
+      return 0
+    fi
+    i=$((i + 1)); sleep "$HEALTH_INTERVAL"
+  done
+  return 1
 }
 
 print_summary() {
-  local port admin
+  local port origin
   port="$(env_get APP_PORT)"
-  admin="$(env_get SUPER_ADMIN_USERNAME)"
+  origin="$(env_get APP_ORIGIN)"
+  printf '\n%sPlugLMS is running%s\n' "$C_GREEN" "$C_RESET"
+  note "URL:          ${origin}"
+  note "Local check:  http://127.0.0.1:${port}${HEALTH_PATH}"
+  note "Release:      $(env_get IMAGE_TAG)"
+  note "State:        ${STATE_DIR}"
+  case "$origin" in
+    *localhost*|127.0.0.1*)
+      note "Next step:    set APP_ORIGIN in ${ENV_FILE} to your domain (https://lms.example.com)"
+      note "             and then run: bash ${INSTALLER_COPY} update --yes"
+      ;;
+  esac
+  if [ -n "${SUPER_ADMIN_PLAIN_PASSWORD:-}" ]; then
+    note "Admin user:   $(env_get SUPER_ADMIN_USERNAME)"
+    note "Admin pass:   ${SUPER_ADMIN_PLAIN_PASSWORD}   (store it now; it is not shown again)"
+  fi
   printf '\n'
-  printf '=================================================================\n'
-  printf ' PlugLMS is installed and running\n'
-  printf '=================================================================\n'
-  printf ' URL:        http://<server-ip>:%s\n' "${port:-8080}"
-  printf ' Health:     http://<server-ip>:%s%s\n' "${port:-8080}" "${HEALTH_PATH}"
-  printf ' Username:   %s\n' "${admin:-superadmin}"
-  printf ' Password:   encrypted in %s (SUPER_ADMIN_PASSWORD_ENCRYPTED)\n' "${ENV_FILE}"
-  printf ' Rotate it:  sudo bash deploy/install.sh --rotate-admin-password\n'
-  printf '\n'
-  printf ' Next steps:\n'
-  printf '   1. Open the URL and sign in as the super admin.\n'
-  printf '   2. Configure SMS and the webinar engine under Settings.\n'
-  printf '   3. Point a domain at this host and put it behind HTTPS.\n'
-  printf '\n'
-  printf ' Upgrade later with: sudo bash deploy/install.sh --upgrade\n'
-  printf '=================================================================\n'
 }
 
-# ---------------------------------------------------------------------------
-# backups, rollback manifests and the schema-aware rollback
-# ---------------------------------------------------------------------------
-BACKUP_DIR="backups"
-# The dump and the stamp of the backup that was taken last. The update writes
-# them into the rollback manifest, so the rollback finds the dump that belongs
-# to the image tag it returns to.
-BACKUP_FILE=""
-BACKUP_STAMP=""
-# The tag the images were actually pulled with. The release tags are published
-# in lowercase, so a mixed-case tag in an older .env is normalized on the pull.
-RESOLVED_IMAGE_TAG=""
-
-# The path of the dump of a backup stamp.
-backup_dump_path() {
-  printf '%s/pluglms-%s.sql' "${BACKUP_DIR}" "$1"
-}
-
-# A unique stamp for a backup: two backups in the same second must not
-# overwrite each other.
-backup_stamp() {
-  local stamp candidate n=1
-  stamp="$(date +%Y%m%d-%H%M%S)"
-  candidate="${stamp}"
-  while [[ -e "$(backup_dump_path "${candidate}")" || -e "${BACKUP_DIR}/rollback-${candidate}.manifest" ]]; do
-    candidate="${stamp}-${n}"
-    n=$((n + 1))
-  done
-  printf '%s' "${candidate}"
-}
-
-# The migrations the database has finished. An empty result means the database
-# has no migration history yet; a failure means the state is unknown and the
-# rollback refuses to guess.
-applied_migrations() {
-  local db table out
-  db="$(env_get POSTGRES_DB)"; db="${db:-pluglms}"
-  table="$(psql_query_as_postgres "SELECT to_regclass('public._prisma_migrations');" "${db}" 2>/dev/null | tr -d '[:space:]')" || return 1
-  [[ -n "${table}" ]] || return 0
-  out="$(psql_query_as_postgres "SELECT migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name;" "${db}" 2>/dev/null)" || return 1
-  printf '%s' "${out}"
-}
-
-# The migrations the tools image of a tag carries. A failure means the state is
-# unknown, so the rollback refuses to guess.
-image_migrations() {
-  local tag="$1" owner repo out
-  owner="$(lowercase "${GHCR_OWNER:-${DEFAULT_GHCR_OWNER}}")"
-  repo="ghcr.io/${owner}/pluglms-tools:${tag}"
-  out="$(docker run --rm --entrypoint ls "${repo}" -1 /app/prisma/migrations 2>/dev/null)" || return 1
-  printf '%s\n' "${out}" | grep -E '^[0-9]+_' || true
-}
-
-# True when every migration the database has finished is also part of the
-# migration set of the image: the database is not ahead of the image.
-migrations_covered() {
-  local applied="$1" known="$2" migration
-  while IFS= read -r migration; do
-    [[ -n "${migration}" ]] || continue
-    printf '%s\n' "${known}" | grep -Fxq "${migration}" || return 1
-  done <<< "${applied}"
-  return 0
-}
-
-# Reads one key of a rollback manifest.
-manifest_value() {
-  local file="$1" key="$2"
-  [[ -f "${file}" ]] || return 1
-  sed -n "s/^${key}=//p" "${file}" | tail -n 1
-}
-
-# Writes the manifest that describes the database as it was before an update.
-# The rollback needs it to find the dump that belongs to the old image tag.
-write_rollback_manifest() {
-  local stamp="$1" previous_tag="$2" target_tag="$3" dump_file="$4" applied="$5"
-  local manifest="${BACKUP_DIR}/rollback-${stamp}.manifest" applied_csv
-  applied_csv="$(printf '%s' "${applied}" | tr '\n' ',' | sed 's/,$//')"
-  {
-    printf 'PREVIOUS_IMAGE_TAG=%s\n' "${previous_tag}"
-    printf 'TARGET_IMAGE_TAG=%s\n' "${target_tag}"
-    printf 'DUMP_FILE=%s\n' "${dump_file}"
-    printf 'APPLIED_MIGRATIONS=%s\n' "${applied_csv}"
-  } > "${manifest}" || { err "the rollback manifest ${manifest} could not be written"; return 1; }
-  printf '%s' "${manifest}"
-}
-
-# The newest manifest that describes the update away from the given tag: the
-# dump it references is the database as it was on that tag.
-find_rollback_manifest() {
-  local target="$1" manifest
-  local manifests=()
-  shopt -s nullglob
-  manifests=("${BACKUP_DIR}"/rollback-*.manifest)
-  shopt -u nullglob
-  local i
-  for (( i = ${#manifests[@]} - 1; i >= 0; i-- )); do
-    manifest="${manifests[$i]}"
-    if [[ "$(manifest_value "${manifest}" PREVIOUS_IMAGE_TAG)" == "${target}" ]]; then
-      printf '%s' "${manifest}"
-      return 0
+# ── install ─────────────────────────────────────────────────────────────────
+cmd_install() {
+  require_root install
+  local tag="${TARGET_TAG:-$DEFAULT_TAG}" legacy legacy_url
+  info "Installing PlugLMS ${tag}"
+  ensure_docker
+  ensure_compose
+  ensure_state_dirs
+  if [ ! -f "$ENV_FILE" ]; then
+    legacy="$(legacy_env_file || true)"
+    if [ -n "$legacy" ]; then
+      cp "$legacy" "${STATE_DIR}/.env.old" 2>/dev/null || true
+      chmod 600 "${STATE_DIR}/.env.old" 2>/dev/null || true
+      migrate_legacy_env "$legacy" "$tag"
+    else
+      write_fresh_env "$tag"
     fi
-  done
-  return 1
-}
+  else
+    env_set IMAGE_TAG "$tag"
+  fi
+  ensure_database_url
+  fetch_compose_file "$tag" || die "The stack definition for ${tag} could not be downloaded."
+  pull_images "$tag"
 
-# Restores a dump into the application database. The dump carries no owner and
-# no privilege statements, so it is restored with the application role: the
-# objects keep their owner.
-restore_dump() {
-  local dump="$1" host port db_user db_pass db_name
-  [[ -f "${dump}" ]] || { err "the backup file ${dump} does not exist"; return 1; }
-  if ! have psql; then
-    err "psql is not installed on this host; install the PostgreSQL client tools first"
-    return 1
-  fi
-  parse_database_url "$(env_get DATABASE_URL)"
-  host="${DB_URL_HOST:-${DB_HOST}}"
-  port="${DB_URL_PORT:-${DB_PORT}}"
-  db_user="${DB_URL_USER:-pluglms}"
-  db_pass="${DB_URL_PASSWORD:-$(env_get POSTGRES_PASSWORD)}"
-  db_name="${DB_URL_NAME:-pluglms}"
-  if ! pg_isready -h "${host}" -p "${port}" -q >/dev/null 2>&1; then
-    err "the PostgreSQL server on ${host}:${port} is not accepting connections; nothing was restored"
-    return 1
-  fi
-  # The application must not write while the schema is replaced.
-  COMPOSE_PROJECT_NAME=pluglms compose stop app >/dev/null 2>&1 || true
-  if PGPASSWORD="${db_pass}" psql -v ON_ERROR_STOP=1 -h "${host}" -p "${port}" -U "${db_user}" -d "${db_name}" -f "${dump}"; then
-    ok "the database was restored from ${dump}"
-    return 0
-  fi
-  err "the restore from ${dump} failed; the database may be in a partial state (the backup taken before the restore is still available)"
-  return 1
-}
+  info "Starting the database"
+  compose up -d db
+  wait_for_db || die "The database container did not become ready."
 
-# The rollback plan for a target tag:
-#   compatible       the database has no migration the target image lacks
-#   restore:<dump>   the database is ahead: it has to be restored first
-# Exit code 1 means the state of the database or of the image is unknown, exit
-# code 2 means that no usable dump exists: both refuse the rollback.
-rollback_schema_plan() {
-  local target="$1" applied known manifest dump
-  if ! applied="$(applied_migrations)"; then
-    err "the applied migrations could not be read; the rollback state is unknown"
-    return 1
+  legacy_url="$(env_get LEGACY_DATABASE_URL)"
+  if [ -n "$legacy_url" ]; then
+    info "A legacy database was found in the old configuration"
+    if confirm "Import the legacy database into the container now?"; then
+      import_from_url "$legacy_url"
+    fi
   fi
-  if ! known="$(image_migrations "${target}")"; then
-    err "the migrations of the image ${target} could not be read; the rollback state is unknown"
-    return 1
-  fi
-  if migrations_covered "${applied}" "${known}"; then
-    printf 'compatible'
-    return 0
-  fi
-  if ! manifest="$(find_rollback_manifest "${target}")"; then
-    err "the database is ahead of ${target} and no rollback manifest for that tag exists in ${BACKUP_DIR}"
-    return 2
-  fi
-  dump="$(manifest_value "${manifest}" DUMP_FILE)"
-  if [[ -z "${dump}" || ! -f "${dump}" ]]; then
-    err "the rollback manifest ${manifest} references the dump '${dump:-unknown}', which does not exist"
-    return 2
-  fi
-  printf 'restore:%s' "${dump}"
-  return 0
-}
 
-# The dumps of the backup directory, newest first.
-list_backup_dumps() {
-  local dump
-  local dumps=()
-  shopt -s nullglob
-  dumps=("${BACKUP_DIR}"/pluglms-*.sql)
-  shopt -u nullglob
-  local i
-  for (( i = ${#dumps[@]} - 1; i >= 0; i-- )); do
-    dump="${dumps[$i]}"
-    printf '%s\n' "${dump}"
-  done
-}
+  if [ -n "${SUPER_ADMIN_PLAIN_PASSWORD:-}" ]; then
+    ensure_encrypted_admin_password || warn "The super-admin password could not be encrypted; the seed may ask for it."
+  fi
 
-# ---------------------------------------------------------------------------
-# menu actions
-# ---------------------------------------------------------------------------
-
-do_install() {
-  bootstrap_host
-  preflight
-  ensure_env
-  ensure_database || die "PostgreSQL could not be prepared on this host"
-  fetch_image || die "the configured image tag could not be pulled; adjust IMAGE_TAG or --image-tag and try again"
-  ensure_super_admin_credential || die "the super-admin password could not be stored encrypted"
-  start_stack || die "the containers could not be started"
-  wait_for_health || die "the application did not become healthy"
+  info "Applying the migrations and starting the application"
+  compose up -d
+  if ! wait_for_app; then
+    err "The application did not become healthy"
+    compose logs --tail 60 app || true
+    die "The installation failed. The logs above show the reason."
+  fi
+  cp "${BASH_SOURCE[0]}" "$INSTALLER_COPY" 2>/dev/null || true
+  chmod 0755 "$INSTALLER_COPY" 2>/dev/null || true
+  ok "PlugLMS ${tag} is installed and healthy"
   print_summary
 }
 
-do_update() {
-  step "Updating PlugLMS"
-  info "this recreates the running containers and keeps your .env unchanged"
-  bootstrap_host
-  preflight
-  if [[ ! -f "${ENV_FILE}" ]]; then
-    die "no ${ENV_FILE} found; run the installer first (or --yes to install)"
-  fi
-  local current="$(env_get IMAGE_TAG)" release_tag default_tag
-  # The deployed tag comes from the latest published release; the pinned tag is
-  # only the fallback when GitHub cannot be reached.
-  release_tag="$(derive_release_tag || true)"
-  if [[ -n "${release_tag}" ]]; then
-    default_tag="${release_tag}"
-    note "the latest published release is ${release_tag}"
-  else
-    default_tag="${DEFAULT_TAG}"
-    warn "the latest published release could not be read; falling back to ${DEFAULT_TAG}"
-  fi
-  if [[ -z "${TAG_OVERRIDE}" ]]; then
-    if interactive; then
-      prompt TAG_OVERRIDE "Image tag to deploy" "${default_tag}"
-    else
-      TAG_OVERRIDE="${default_tag}"
-    fi
-  fi
-  [[ -n "${TAG_OVERRIDE}" ]] && env_set IMAGE_TAG "${TAG_OVERRIDE}"
-  IMAGE_TAG="$(env_get IMAGE_TAG)"
-  normalize_image_owner
-  normalize_database_target
-  ensure_container_database_url || die "the database URL for the containers could not be prepared"
-  APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
-  # An .env written by an older installer has no OTP pepper and maybe no public
-  # origin: both are prepared here, because the new image refuses to start
-  # without them.
-  ensure_runtime_config
-  # An .env written by an older installer selects the console driver, which the
-  # new image refuses on a production server: the operator has to decide here.
-  ensure_sms_configuration || die "the SMS provider configuration in ${ENV_FILE} is not usable; set SMS_PROVIDER=kavenegar (or console with ALLOW_CONSOLE_SMS=true) and run the installer again"
-  # The backup is mandatory: the update is refused without a recoverable copy
-  # of the database, and a failed backup leaves the stack untouched.
-  do_backup || die "the database backup failed; the update was aborted and nothing was changed"
-  if [[ "${IMAGE_TAG}" == "${current}" ]]; then
-    note "the configured tag is already ${IMAGE_TAG}; recreating it anyway"
-  fi
-  ensure_database || die "PostgreSQL could not be prepared on this host"
-  fetch_image || die "could not pull the release image; adjust IMAGE_TAG or --image-tag and try again"
-  # The manifest describes the database as it was before this update: the
-  # rollback finds the dump that belongs to the old tag through it.
-  local manifest applied
-  applied="$(applied_migrations || true)"
-  manifest="$(write_rollback_manifest "${BACKUP_STAMP}" "${current}" "${IMAGE_TAG}" "${BACKUP_FILE}" "${applied}")" \
-    || die "the rollback manifest could not be written; the update was aborted and nothing was changed"
-  ok "rollback manifest written to ${manifest}"
-  ensure_super_admin_credential || die "the super-admin password could not be stored encrypted"
-  COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
-  wait_for_health || die "the application did not become healthy after the update"
-  ok "update finished (image ${IMAGE_TAG})"
-}
-
-do_status() {
-  show_status
-}
-
-do_logs() {
-  step "Container logs (last 100 lines, app)"
-  detect_compose || die "Docker Compose is required"
-  COMPOSE_PROJECT_NAME=pluglms compose logs --tail 100 app || true
-  if have journalctl; then
-    step "PostgreSQL logs (last 50 lines)"
-    journalctl -u postgresql --no-pager -n 50 2>/dev/null || true
-  fi
-}
-
-do_backup() {
-  step "Backing up the database"
-  detect_compose || return 1
-  mkdir -p "${BACKUP_DIR}" || { err "the backup directory ${BACKUP_DIR} could not be created"; return 1; }
-  local stamp out host port db_user db_pass db_name
-  stamp="$(backup_stamp)"
-  out="$(backup_dump_path "${stamp}")"
-  parse_database_url "$(env_get DATABASE_URL)"
-  host="${DB_URL_HOST:-${DB_HOST}}"
-  port="${DB_URL_PORT:-${DB_PORT}}"
-  db_user="${DB_URL_USER:-pluglms}"
-  db_pass="${DB_URL_PASSWORD:-$(env_get POSTGRES_PASSWORD)}"
-  db_name="${DB_URL_NAME:-pluglms}"
-  if ! have pg_dump; then
-    err "pg_dump is not installed on this host; install the PostgreSQL client tools first"
-    return 1
-  fi
-  if ! pg_isready -h "${host}" -p "${port}" -q >/dev/null 2>&1; then
-    err "the PostgreSQL server on ${host}:${port} is not accepting connections; nothing to back up"
-    return 1
-  fi
-  # The dump is restorable: it drops the objects it recreates and it carries
-  # no owner and no privilege statements, so it can be restored with another
-  # role.
-  if PGPASSWORD="${db_pass}" pg_dump --clean --if-exists --no-owner --no-privileges \
-       -h "${host}" -p "${port}" -U "${db_user}" -d "${db_name}" > "${out}"; then
-    BACKUP_FILE="${out}"
-    BACKUP_STAMP="${stamp}"
-    ok "database written to ${out}"
+# ── update ──────────────────────────────────────────────────────────────────
+self_update_files() {
+  # downloads the installer and the stack definition of a tag into the state dir
+  local tag="$1" tmp_script tmp_compose
+  if [ "$SKIP_SELF_UPDATE" -eq 1 ]; then
+    warn "The self-update is disabled (PLUGLMS_SKIP_SELF_UPDATE=1); the local installer and stack definition are kept"
     return 0
   fi
-  rm -f "${out}"
-  err "pg_dump failed; no partial backup was kept"
+  tmp_script="$(mktemp)"
+  tmp_compose="$(mktemp)"
+  if fetch_release_file "deploy/install.sh" "$tmp_script" "$tag" &&
+     fetch_release_file "deploy/compose.yml" "$tmp_compose" "$tag"; then
+    install -m 0755 "$tmp_script" "$INSTALLER_COPY"
+    install -m 0644 "$tmp_compose" "$COMPOSE_FILE"
+    rm -f "$tmp_script" "$tmp_compose"
+    ok "The installer and the stack definition of ${tag} are in place"
+    return 0
+  fi
+  rm -f "$tmp_script" "$tmp_compose"
+  warn "The files of ${tag} could not be downloaded; the current ones are kept"
   return 1
 }
 
-do_rollback() {
-  step "Rolling back to a previous image tag"
-  warn "this reverts the running container and restores the database when the schema is ahead"
-  local current target plan dump
+auto_rollback() {
+  # auto_rollback <previous tag> ; restores the database and the previous images
+  local previous="$1"
+  warn "Rolling back to ${previous}"
+  env_set IMAGE_TAG "$previous"
+  fetch_compose_file "$previous" || warn "The stack definition of ${previous} could not be downloaded"
+  pull_image "$(app_image "$previous")" || warn "The application image of ${previous} could not be pulled"
+  pull_image "$(tools_image "$previous")" || warn "The tools image of ${previous} could not be pulled"
+  if [ -n "${BACKUP_FILE:-}" ] && [ -f "${BACKUP_FILE}" ]; then
+    info "Restoring the database backup"
+    db_restore "${BACKUP_FILE}" || warn "The database backup could not be restored automatically"
+  fi
+  compose up -d --force-recreate || true
+  if wait_for_app; then
+    ok "The deployment is back on ${previous}"
+  else
+    warn "The application is still not healthy after the rollback; check 'logs'"
+  fi
+}
+
+show_release_notes() {
+  local tag="$1" notes
+  notes="$(release_notes "$tag" || true)"
+  printf '\n%sWhat is new in %s%s\n' "$C_BLUE" "$tag" "$C_RESET"
+  if [ -n "$notes" ]; then
+    printf '%s\n' "$notes"
+  else
+    note "The release notes are not available offline; see:"
+    note "https://github.com/${RELEASE_REPO}/releases/tag/$(release_ref "$tag")"
+  fi
+  printf '\n'
+}
+
+cmd_update() {
+  require_root update
+  [ -f "$ENV_FILE" ] || die "PlugLMS is not installed yet. Run: bash deploy/install.sh install"
+  local current new
   current="$(env_get IMAGE_TAG)"
-  if ! interactive; then
-    err "rollback needs an interactive terminal to choose the target tag"
-    return 1
+  new="${TARGET_TAG:-}"
+  if [ -z "$new" ]; then
+    new="$(latest_release_tag || true)"
   fi
-  note "current tag: ${current:-unknown}"
-  prompt target "Image tag to roll back to" "${DEFAULT_TAG}"
-  [[ -n "${target}" ]] || die "no target tag given"
-  if ! confirm "Roll back from ${current} to ${target}?" "no"; then
-    note "rollback cancelled"
+  [ -n "$new" ] || new="$DEFAULT_TAG"
+  if [ "$new" = "$current" ]; then
+    info "The deployment already runs ${current}; it will be recreated anyway"
+  fi
+  confirm "Update PlugLMS from ${current} to ${new}?" || { info "Nothing was changed"; return 0; }
+
+  ensure_docker
+  ensure_compose
+  info "Preparing the database"
+  compose up -d db || die "The database container could not be started."
+  wait_for_db || die "The database container did not become ready."
+
+  new_backup "pre-update-${current}-to-${new}"
+  write_rollback_manifest "$current" "$new" "$BACKUP_FILE"
+
+  self_update_files "$new"
+  env_set IMAGE_TAG "$new"
+  ensure_database_url
+  pull_images "$new"
+
+  info "Applying the new release"
+  compose up -d --force-recreate
+  if wait_for_app; then
+    ok "PlugLMS was updated to ${new}"
+    show_release_notes "$new"
+    print_summary
     return 0
   fi
-  # The backup is mandatory: the rollback is refused without a recoverable copy
-  # of the database, and a failed backup leaves the stack untouched.
-  do_backup || die "the database backup failed; the rollback was aborted and nothing was changed"
-  # The compose file requires the origin and the pepper, even for an older image.
-  APP_PORT="$(env_get APP_PORT)"; APP_PORT="${APP_PORT:-8080}"
-  ensure_runtime_config
-  detect_compose || die "Docker Compose is required"
-  normalize_database_target
-  ensure_container_database_url || die "the database URL for the containers could not be prepared"
-  ensure_database || die "PostgreSQL could not be prepared on this host"
-  # The target image is pulled before the database is touched, but the .env
-  # keeps the current tag until the restore succeeded.
-  pull_release_images "${target}" || die "could not pull the target image"
-  target="${RESOLVED_IMAGE_TAG:-${target}}"
-  # The rollback is schema aware: a database that has migrations the target
-  # image does not know is restored from the dump of that tag first.
-  plan="$(rollback_schema_plan "${target}")"
-  local plan_rc=$?
-  case "${plan_rc}" in
-    0) ;;
-    1) die "the rollback state is unknown; nothing was changed" ;;
-    2) die "the rollback was refused: no usable database dump for ${target} exists; nothing was changed" ;;
-    *) die "the rollback plan could not be built; nothing was changed" ;;
-  esac
-  if [[ "${plan}" == restore:* ]]; then
-    dump="${plan#restore:}"
-    note "the database is ahead of ${target}; it is restored from ${dump}"
-    restore_dump "${dump}" || die "the database could not be restored; the rollback was aborted and the containers were not changed"
-  else
-    ok "the database has no migration that ${target} lacks; no restore is needed"
-  fi
-  env_set IMAGE_TAG "${target}"
-  IMAGE_TAG="${target}"
-  COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || die "the containers could not be recreated"
-  wait_for_health || die "the application did not become healthy after the rollback"
-  ok "rolled back to ${target}"
+  err "The new release did not become healthy"
+  compose logs --tail 60 app || true
+  auto_rollback "$current"
+  die "The update failed; the previous release ${current} was restored."
 }
 
-do_restore() {
-  step "Restoring the database from a backup"
-  detect_compose || return 1
-  mkdir -p "${BACKUP_DIR}" || { err "the backup directory ${BACKUP_DIR} could not be created"; return 1; }
-  local dumps=() dump choice index=0
-  while IFS= read -r dump; do
-    [[ -n "${dump}" ]] && dumps+=("${dump}")
-  done < <(list_backup_dumps)
-  if [[ "${#dumps[@]}" -eq 0 ]]; then
-    err "no database backup was found in ${BACKUP_DIR}"
-    return 1
-  fi
-  printf ' Available backups:\n'
-  local i=1
-  for dump in "${dumps[@]}"; do
-    printf '  %d) %s\n' "${i}" "${dump}"
-    i=$((i + 1))
+# ── rollback ────────────────────────────────────────────────────────────────
+cmd_rollback() {
+  require_root rollback
+  [ -f "$ENV_FILE" ] || die "PlugLMS is not installed yet."
+  local current target manifest from backup applied target_migrations missing=0 m
+  current="$(env_get IMAGE_TAG)"
+  manifest="${BACKUP_DIR}/rollback-${current}.manifest"
+  from="$(read_manifest_value "$manifest" from_tag || true)"
+  backup="$(read_manifest_value "$manifest" backup || true)"
+  target="${TARGET_TAG:-$from}"
+  [ -n "$target" ] || die "No previous release is known; pass --tag <version>."
+  confirm "Roll PlugLMS back from ${current} to ${target}?" || { info "Nothing was changed"; return 0; }
+
+  compose up -d db || die "The database container could not be started."
+  wait_for_db || die "The database container did not become ready."
+
+  new_backup "pre-rollback-${current}-to-${target}"
+
+  applied="$(applied_migrations)"
+  target_migrations="$(image_migrations "$target")"
+  for m in $applied; do
+    printf '%s\n' "$target_migrations" | grep -qx "$m" || missing=1
   done
-  if interactive; then
-    prompt choice "Backup to restore (number)" "1"
-  else
-    choice="1"
-  fi
-  [[ -n "${choice}" ]] || choice="1"
-  if [[ "${choice}" =~ ^[0-9]+$ ]]; then
-    index="${choice}"
-    if [[ "${index}" -lt 1 || "${index}" -gt "${#dumps[@]}" ]]; then
-      err "there is no backup number ${index}"
-      return 1
+  if [ "$missing" -eq 1 ]; then
+    info "The database contains migrations that ${target} does not know; the backup is restored"
+    if [ -n "$backup" ] && [ -f "$backup" ]; then
+      db_restore "$backup" || die "The backup could not be restored."
+    else
+      die "The matching backup is missing; restore it manually with: bash deploy/install.sh restore --file <file>"
     fi
-    dump="${dumps[$((index - 1))]}"
-  elif [[ -f "${choice}" ]]; then
-    dump="${choice}"
   else
-    err "'${choice}' is neither a backup number nor an existing backup file"
-    return 1
+    info "The schema of ${target} is compatible with the current database"
   fi
-  if ! confirm "Restore the database from ${dump}? The current database is overwritten." "no"; then
-    note "restore cancelled"
+
+  env_set IMAGE_TAG "$target"
+  fetch_compose_file "$target" || die "The stack definition of ${target} could not be downloaded."
+  pull_images "$target"
+  compose up -d --force-recreate
+  if wait_for_app; then
+    ok "PlugLMS was rolled back to ${target}"
+    print_summary
     return 0
   fi
-  restore_dump "${dump}" || { err "the database was not restored"; return 1; }
-  COMPOSE_PROJECT_NAME=pluglms compose up -d --force-recreate || { err "the containers could not be recreated after the restore"; return 1; }
-  wait_for_health || { err "the application did not become healthy after the restore"; return 1; }
-  ok "the database was restored from ${dump}"
+  compose logs --tail 60 app || true
+  die "The rollback did not become healthy; check 'logs'."
 }
 
-# ---------------------------------------------------------------------------
-# interactive menu
-# ---------------------------------------------------------------------------
-print_banner() {
-  local banner_tag="${IMAGE_TAG:-}"
-  if [[ -z "${banner_tag}" && -f "${ENV_FILE}" ]]; then
-    banner_tag="$(env_get IMAGE_TAG)"
+# ── backup / restore / import ───────────────────────────────────────────────
+cmd_backup() {
+  require_root backup
+  [ -f "$ENV_FILE" ] || die "PlugLMS is not installed yet."
+  compose up -d db >/dev/null 2>&1 || true
+  wait_for_db || die "The database container is not ready."
+  new_backup "manual"
+  printf '%s\n' "$BACKUP_FILE"
+}
+
+cmd_restore() {
+  require_root restore
+  [ -f "$ENV_FILE" ] || die "PlugLMS is not installed yet."
+  local file
+  if [ -z "$RESTORE_FILE" ]; then
+    printf 'Available backups:\n'
+    list_backups | sed 's|.*/|  |'
+    printf '\n'
+    read -r -p "Backup file (name or path): " RESTORE_FILE
+    [ -n "$RESTORE_FILE" ] || die "No backup was selected."
+  fi
+  file="$(resolve_backup_file "$RESTORE_FILE" || true)"
+  [ -n "$file" ] || die "The backup file was not found: ${RESTORE_FILE}"
+  compose up -d db >/dev/null 2>&1 || true
+  wait_for_db || die "The database container is not ready."
+  new_backup "pre-restore"
+  confirm "Restore ${file} into the database?" || { info "Nothing was changed"; return 0; }
+  db_restore "$file" || die "The restore failed."
+  ok "The database was restored from ${file}"
+}
+
+cmd_import_db() {
+  require_root import-db
+  [ -f "$ENV_FILE" ] || die "PlugLMS is not installed yet."
+  local source="${IMPORT_SOURCE:-$(env_get LEGACY_DATABASE_URL)}"
+  [ -n "$source" ] || die "No source database URL was given. Use --from-url <url>."
+  compose up -d db >/dev/null 2>&1 || true
+  wait_for_db || die "The database container is not ready."
+  new_backup "pre-import"
+  confirm "Import ${source} into the container database?" || { info "Nothing was changed"; return 0; }
+  import_from_url "$source"
+}
+
+# ── status / logs / doctor ──────────────────────────────────────────────────
+cmd_status() {
+  if [ ! -f "$ENV_FILE" ]; then
+    warn "PlugLMS is not installed (no ${ENV_FILE})."
+    return 0
+  fi
+  printf '%sPlugLMS status%s\n' "$C_BLUE" "$C_RESET"
+  note "Release:      $(env_get IMAGE_TAG)"
+  note "State:        ${STATE_DIR}"
+  note "URL:          $(env_get APP_ORIGIN)"
+  note "Database:     service 'db' (PostgreSQL 16, volume pluglms_pgdata)"
+  if app_health; then
+    note "Health:       ok"
+  else
+    note "Health:       not reachable"
   fi
   printf '\n'
-  printf '%s%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
-  printf '%s%s %s%s\n' "$C_BLUE" '  PlugLMS installer v' "$C_OFF" "${INSTALLER_VERSION:-1.6.1}"
-  printf '%s%s %s%s\n' "$C_BLUE" '  image tag' "$C_OFF" "${banner_tag:-<not installed>}"
-  printf '%s%s\n' "$C_BLUE" '=================================================================' "$C_OFF"
+  compose ps 2>/dev/null || true
+  printf '\nBackups:\n'
+  if list_backups | grep -q .; then
+    list_backups | sed 's|.*/|  |'
+  else
+    note "  none"
+  fi
+}
+
+cmd_logs() {
+  [ -f "$ENV_FILE" ] || die "PlugLMS is not installed yet."
+  local follow=""
+  [ -t 0 ] && follow="-f"
+  if [ -n "$SERVICE_FILTER" ]; then
+    compose logs --tail 200 $follow "$SERVICE_FILTER"
+  else
+    compose logs --tail 200 $follow
+  fi
+}
+
+check() {
+  # check <label> <0|1> <message>
+  if [ "$2" -eq 0 ]; then
+    printf '  %sPASS%s  %s\n' "$C_GREEN" "$C_RESET" "$1"
+  else
+    printf '  %sFAIL%s  %s: %s\n' "$C_RED" "$C_RESET" "$1" "$3"
+  fi
+}
+
+cmd_doctor() {
+  printf '%sPlugLMS doctor%s\n' "$C_BLUE" "$C_RESET"
+  printf '\nHost:\n'
+  if [ "$(id -u)" -eq 0 ]; then check "root privileges" 0 ""; else check "root privileges" 1 "run with sudo"; fi
+  if have docker; then check "docker binary" 0 ""; else check "docker binary" 1 "not installed"; fi
+  if docker_daemon_running; then check "docker daemon" 0 ""; else check "docker daemon" 1 "not running"; fi
+  if docker compose version >/dev/null 2>&1 || have docker-compose; then check "docker compose" 0 ""; else check "docker compose" 1 "not installed"; fi
+  local free_gb
+  free_gb="$(df -BG --output=avail /var/lib/docker 2>/dev/null | tail -n 1 | tr -dc '0-9')"
+  if [ -n "${free_gb:-}" ] && [ "$free_gb" -ge 2 ]; then check "free disk space" 0 ""; else check "free disk space" 1 "less than 2 GB available"; fi
+  if curl -fsS --connect-timeout 10 -o /dev/null https://ghcr.io/v2/ 2>/dev/null; then
+    check "ghcr.io reachable" 0 ""
+  else
+    check "ghcr.io reachable" 1 "the images cannot be pulled"
+  fi
+
+  printf '\nDeployment:\n'
+  if [ -f "$ENV_FILE" ]; then check "configuration" 0 "$ENV_FILE"; else check "configuration" 1 "${ENV_FILE} is missing"; fi
+  if [ -f "$COMPOSE_FILE" ]; then check "stack definition" 0 ""; else check "stack definition" 1 "${COMPOSE_FILE} is missing"; fi
+  local key
+  for key in DATABASE_URL SETTINGS_ENCRYPTION_KEY OTP_PEPPER POSTGRES_PASSWORD; do
+    if env_exists "$key"; then check "$key" 0 ""; else check "$key" 1 "missing in ${ENV_FILE}"; fi
+  done
+  if [ -f "$ENV_FILE" ] && [ -f "$COMPOSE_FILE" ]; then
+    if compose ps --status running 2>/dev/null | grep -q db; then check "database container" 0 ""; else check "database container" 1 "not running"; fi
+    if app_health; then check "application health" 0 ""; else check "application health" 1 "the health endpoint does not answer"; fi
+  fi
   printf '\n'
 }
 
-print_menu() {
-  printf '  Select an action:\n'
-  printf '  1) Install / repair this host\n'
-  printf '  2) Update to a newer image tag\n'
-  printf '  3) Status\n'
-  printf '  4) Container logs\n'
-  printf '  5) Back up the database\n'
-  printf '  6) Roll back to a previous image tag\n'
-  printf '  7) Rotate the super-admin password\n'
-  printf '  8) Restore the database from a backup\n'
-  printf '  q) Quit\n'
+# ── uninstall ───────────────────────────────────────────────────────────────
+cmd_uninstall() {
+  require_root uninstall
+  [ -f "$ENV_FILE" ] || die "PlugLMS is not installed yet."
+  if [ "$PURGE" -eq 1 ]; then
+    confirm "Remove PlugLMS, its containers and the database volume?" || { info "Nothing was changed"; return 0; }
+    compose down -v --remove-orphans || true
+    rm -rf "$STATE_DIR"
+    ok "PlugLMS and its data were removed"
+  else
+    confirm "Stop and remove the PlugLMS containers (the database volume is kept)?" || { info "Nothing was changed"; return 0; }
+    compose down --remove-orphans || true
+    ok "The containers were removed; the data in ${STATE_DIR} is kept"
+  fi
 }
 
+# ── menu ────────────────────────────────────────────────────────────────────
 menu_loop() {
-  if ! interactive; then
-    die "the menu needs an interactive terminal; use the flags instead (--help)"
-  fi
   local choice
-  while :; do
-    print_banner
-    print_menu
-    printf '  Menu> '
-    if ! read -r choice; then
-      printf 'bye\n'
-      return 0
-    fi
-    case "${choice}" in
-      1) do_install ;;
-      2) do_update ;;
-      3) do_status ;;
-      4) do_logs ;;
-      5) do_backup ;;
-      6) do_rollback ;;
-      7) do_rotate_password ;;
-      8) do_restore ;;
-      q|Q|"") printf 'bye\n'; return 0 ;;
-      *) printf '%s is not a valid option.\n' "${choice}" ;;
+  while true; do
+    printf '\n%sPlugLMS%s\n' "$C_BLUE" "$C_RESET"
+    printf '  1) Install / repair\n'
+    printf '  2) Update to the latest release\n'
+    printf '  3) Roll back to the previous release\n'
+    printf '  4) Back up the database\n'
+    printf '  5) Restore a database backup\n'
+    printf '  6) Show the status\n'
+    printf '  7) Show the logs\n'
+    printf '  8) Run the doctor\n'
+    printf '  9) Uninstall\n'
+    printf '  0) Quit\n\n'
+    read -r -p "Choice: " choice || break
+    case "$choice" in
+      1) cmd_install ;;
+      2) cmd_update ;;
+      3) cmd_rollback ;;
+      4) cmd_backup ;;
+      5) cmd_restore ;;
+      6) cmd_status ;;
+      7) cmd_logs ;;
+      8) cmd_doctor ;;
+      9) cmd_uninstall ;;
+      0|"") break ;;
+      *) warn "Unknown choice: ${choice}" ;;
     esac
   done
 }
 
-# ---------------------------------------------------------------------------
-# main
-# ---------------------------------------------------------------------------
-require_root() {
-  if [[ "${EUID}" -ne 0 ]]; then
-    err "this script must run as root: sudo bash $0"
-    exit 1
-  fi
+# ── usage ───────────────────────────────────────────────────────────────────
+usage() {
+  cat <<EOF
+PlugLMS server installer v${INSTALLER_VERSION}
+
+Usage:
+  bash deploy/install.sh <command> [options]
+
+Commands:
+  install              install PlugLMS on this server
+  update               update to a new release (backup, migrate, verify, auto rollback)
+  rollback             go back to the previous release (schema aware)
+  backup               write a database dump
+  restore              restore a database dump
+  import-db            import a legacy host database into the container database
+  status               show what is running
+  logs                 show the container logs
+  doctor               diagnose the host and the deployment
+  uninstall            stop and remove the containers (--purge also removes the data)
+  menu                 interactive menu (the default on a terminal)
+
+Options:
+  --tag <version>      the release to install or to update to (for example 0.2.0-alpha.20)
+  --service <name>     the service to show the logs of (app, db, migrate)
+  --file <path>        the backup file to restore
+  --from-url <url>     the source database URL for import-db
+  --purge              with uninstall: remove the database volume and the state directory
+  -y, --yes            do not ask for a confirmation
+  -h, --help           show this help
+  -v, --version        show the installer version
+
+Examples:
+  sudo bash deploy/install.sh install --tag 0.2.0-alpha.20
+  sudo bash deploy/install.sh update --yes
+  sudo bash deploy/install.sh rollback
+  sudo bash deploy/install.sh status
+EOF
 }
 
+# ── argument parsing ────────────────────────────────────────────────────────
 main() {
-  case "${MODE}" in
-    status) show_status ;;
-    menu)
-      require_root
-      bootstrap_host
-      menu_loop
-      ;;
-    upgrade)
-      require_root
-      do_update
-      ;;
-    rotate-password)
-      require_root
-      do_rotate_password
-      ;;
-    install)
-      require_root
-      bootstrap_host
-      if interactive; then
-        menu_loop
-      else
-        do_install
-      fi
-      ;;
+  local command=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -y|--yes) ASSUME_YES=1 ;;
+      --tag|--image-tag|--version-tag) [ $# -ge 2 ] || die "$1 needs a value."; TARGET_TAG="$2"; shift ;;
+      --service) [ $# -ge 2 ] || die "$1 needs a value."; SERVICE_FILTER="$2"; shift ;;
+      --file) [ $# -ge 2 ] || die "$1 needs a value."; RESTORE_FILE="$2"; shift ;;
+      --from-url) [ $# -ge 2 ] || die "$1 needs a value."; IMPORT_SOURCE="$2"; shift ;;
+      --purge) PURGE=1 ;;
+      --status) command="status" ;;
+      --upgrade|--update) command="update" ;;
+      --menu) command="menu" ;;
+      -h|--help) usage; exit 0 ;;
+      -v|--version) printf 'PlugLMS installer v%s\n' "$INSTALLER_VERSION"; exit 0 ;;
+      -*) die "Unknown option: $1 (use --help)" ;;
+      *) command="$1" ;;
+    esac
+    shift
+  done
+
+  if [ -z "$command" ]; then
+    if [ -t 0 ]; then menu_loop; else usage; exit 1; fi
+  fi
+
+  case "$command" in
+    install) cmd_install ;;
+    update|upgrade) cmd_update ;;
+    rollback) cmd_rollback ;;
+    backup) cmd_backup ;;
+    restore) cmd_restore ;;
+    import-db) cmd_import_db ;;
+    status) cmd_status ;;
+    logs) cmd_logs ;;
+    doctor) cmd_doctor ;;
+    uninstall) cmd_uninstall ;;
+    menu) menu_loop ;;
+    *) usage; die "Unknown command: ${command}" ;;
   esac
 }
 
-# The installation only starts when this file is executed. When the file is
-# sourced (the installer test harness in deploy/tests loads the functions to
-# exercise them one by one), the caller decides what to run.
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+# The installer can be sourced by the test harness without running a command.
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   main "$@"
 fi

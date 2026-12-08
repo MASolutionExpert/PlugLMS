@@ -1,5 +1,0 @@
-#!/bin/bash
-# Mock pg_isready — test infrastructure for deploy/tests/run-installer-tests.sh.
-# The harness has no PostgreSQL server, so the check always succeeds.
-set -u
-exit 0

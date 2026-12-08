@@ -56,83 +56,124 @@ sees only their own courses.
 
 ## Server installation (install bundle)
 
-Everything a fresh Ubuntu/Debian server needs is installed by one command. Before the menu is
-shown the script prepares the host completely: it installs the base packages it relies on
-(`ca-certificates`, `curl`, `gnupg`, `jq`, `openssl`, `tar`, `gzip`, `coreutils`, `procps`,
-`iproute2`), then Docker Engine with the **Compose v2** and **buildx** plugins from the
-official Docker repository (falling back to the official `get.docker.com` installer on hosts
-the repository does not cover) and waits for the daemon to answer. It then generates a `.env`
-with random secrets, pulls the release image, starts the stack and waits for the app to answer
-`/api/health`. Re-running the same command upgrades an existing install without touching the
-stored `.env`.
+Everything a fresh Ubuntu/Debian server needs is installed by one command. The script prepares the
+host (Docker Engine and the **Compose v2** plugin, installed from the official Docker repository
+with regional mirrors as a fallback), writes a `.env` with random secrets, pulls the release
+images, starts the stack and waits for the app to answer `/api/health`.
+
+The application is deployed as a **Docker Compose stack with three services**:
+
+| Service | Image | Role |
+| --- | --- | --- |
+| `db` | `ghcr.io/<owner>/pluglms-postgres:16-alpine` | PostgreSQL 16 (Alpine); the data lives in the named volume `pgdata` |
+| `migrate` | `ghcr.io/<owner>/pluglms-tools:<tag>` | one-shot job: `prisma migrate deploy` + the idempotent seed |
+| `app` | `ghcr.io/<owner>/pluglms:<tag>` | the Next.js standalone server (UI and API in one process) |
+
+The database is **not** installed on the host any more: PostgreSQL is a Compose service, it is
+never published to the network, and the containers address it by its service name (`db`). The
+PostgreSQL image is mirrored into GHCR by the release workflow, so a server that cannot reach
+Docker Hub still installs; when the mirror is unavailable the installer falls back to the
+official `postgres:16-alpine` image and writes the change back to the `.env`.
+
+The deployment state lives in `/opt/pluglms` (override with `PLUGLMS_HOME`):
+
+```
+/opt/pluglms/
+  .env            configuration and secrets (mode 0600)
+  compose.yml     the stack definition of the deployed release
+  install.sh      the installer of the deployed release
+  backups/        database dumps (gzipped) and the rollback manifests
+  logs/           installer logs
+```
+
+### Commands
 
 ```bash
-# 1) Download the install bundle (from this repo's Releases, or clone it)
+# 1) Get the install bundle (from this repo's Releases, or clone it)
 git clone https://github.com/MASolutionExpert/PlugLMS.git
 cd PlugLMS
 
 # 2) Run the installer as root (sudo is not required when already root)
-sudo bash deploy/install.sh
+sudo bash deploy/install.sh install
 ```
 
-With no flags on a terminal the script prepares the host first (packages, Docker Engine,
-Compose plugin) and then opens an interactive menu:
+| Command | What it does |
+| --- | --- |
+| `install` | prepare the host, write the `.env`, pull the images, migrate, start, verify the health |
+| `update` | back up, pull the new tag, migrate, recreate, verify; rolls back automatically when the new release is not healthy |
+| `rollback` | go back to the previous tag; schema aware (the database backup is restored when the target release does not know the applied migrations) |
+| `backup` | write a `pg_dump` of the database into `backups/` (gzipped) |
+| `restore` | restore a dump (the file is selected interactively or with `--file`) |
+| `import-db` | import a legacy host database into the container database (`--from-url <url>`) |
+| `status` | the deployed release, the state directory, the health and the containers |
+| `logs` | the container logs (`--service app\|db\|migrate`) |
+| `doctor` | diagnose the host (Docker, disk, registry) and the deployment |
+| `uninstall` | stop and remove the containers; `--purge` also removes the volume and the state directory |
+| `menu` | interactive menu (the default when the script runs on a terminal) |
 
-```
-  1) Install / repair this host
-  2) Update to a newer image tag
-  3) Status
-  4) Container logs
-  5) Back up the database
-  6) Roll back to a previous image tag
-  7) Rotate the super-admin password
-  q) Quit
-```
-
-The same actions are available non-interactively, which is what an unattended
-run or a provisioning script should use:
+Options: `--tag <version>`, `--service <name>`, `--file <path>`, `--from-url <url>`, `--purge`,
+`-y`/`--yes` (no confirmation prompts), `-h`/`--help`, `-v`/`--version`.
 
 ```bash
-sudo bash deploy/install.sh --yes                       # install/repair, no prompts
-sudo bash deploy/install.sh --upgrade                   # pull the tag and recreate
-sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.19
-                                                        # upgrade to a specific tag
-sudo bash deploy/install.sh --rotate-admin-password     # rotate the super-admin password
-sudo bash deploy/install.sh --status                    # what is running right now
-sudo bash deploy/install.sh --menu                      # open the menu explicitly
+sudo bash deploy/install.sh install --tag 0.2.0-alpha.20   # install a specific release
+sudo bash deploy/install.sh install --yes                   # unattended install
+sudo bash deploy/install.sh update --yes                    # update to the latest release
+sudo bash deploy/install.sh update --tag 0.2.0-alpha.21 --yes
+sudo bash deploy/install.sh rollback                        # go back to the previous release
+sudo bash deploy/install.sh backup                          # write a database dump
+sudo bash deploy/install.sh restore --file /opt/pluglms/backups/20260101T000000Z-manual.sql.gz
+sudo bash deploy/install.sh import-db --from-url 'postgresql://user:pass@old-host:5432/pluglms'
+sudo bash deploy/install.sh status
+sudo bash deploy/install.sh logs --service app
+sudo bash deploy/install.sh doctor
+sudo bash deploy/install.sh uninstall --purge
 ```
 
-The installer: installs the host packages + Docker + Compose if needed → installs PostgreSQL as a
-host package and starts it as a host service → creates `.env` with random secrets (or keeps the
-existing one) → pulls the images (`ghcr.io/<owner>/pluglms:<tag>` and
-`ghcr.io/<owner>/pluglms-tools:<tag>`) → runs the migrations and the seed in the one-shot tools
-container → starts the Next.js app → waits for health → prints the URL and login details.
-Docker only accepts lowercase repository paths, so the image owner and tag are normalized
-before the pull and the corrected values are written back to `.env`; an `.env` written by an
-older installer is repaired automatically instead of failing the pull.
-An update pulls the tag of the **latest published release** (read from the GitHub API; the
-pinned `DEFAULT_TAG` is only the fallback when GitHub cannot be reached) and is aborted when the
-database backup fails — nothing is changed without a recoverable copy of the data.
-The migrations and the seed run in a separate one-shot container (`pluglms-tools`), never in the
+An update pulls the tag of the **latest published release** (read from the GitHub API; the pinned
+`DEFAULT_TAG` is only the fallback when GitHub cannot be reached). It writes a database backup
+**before** anything is changed and aborts when that backup fails — nothing is changed without a
+recoverable copy of the data. The backup and the target tag are recorded in a rollback manifest
+(`backups/rollback-<to-tag>.manifest`), so `rollback` knows both the previous release and the
+matching dump. When the new release does not become healthy, the installer restores the previous
+images and the backup automatically.
+
+The migrations and the seed run in the separate one-shot `migrate` service, never in the
 application container: the app image holds only the Next.js standalone server and starts after
-the migration job finished successfully.
-The database is **not** a container: PostgreSQL is installed with the distribution package
-manager (`apt`/`dnf`/`yum`/`apk`), runs as a host service and stores its data in the host's own
-PostgreSQL data directory. The installer creates the application role and database
-(`POSTGRES_USER` / `POSTGRES_DB`) and points `DATABASE_URL` at the local server, so no database
-image is ever pulled from a registry. The containers reach the host database through the Docker
-bridge gateway: the installer publishes `DATABASE_URL_CONTAINER` (the same database, addressed
-from inside the container), prepares the PostgreSQL listen addresses and the access rules
-(`pg_hba.conf`, backed up before every change) and aborts when that preparation fails. If
-`DATABASE_URL` points to a database outside this host, that external server is used as it is and
-no local database is managed.
+the migration job finished successfully (`service_completed_successfully`).
+
+### Configuration
+
+The values that are not written by the installer itself are read from the environment:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PLUGLMS_HOME` | `/opt/pluglms` | the state directory (`.env`, `compose.yml`, `backups/`) |
+| `PLUGLMS_HEALTH_ATTEMPTS` | `90` | how many times the health endpoint is probed after a start |
+| `PLUGLMS_HEALTH_INTERVAL` | `3` | seconds between two health probes |
+| `PLUGLMS_DB_WAIT_ATTEMPTS` | `60` | how many times the database container is probed |
+| `PLUGLMS_DB_WAIT_INTERVAL` | `2` | seconds between two database probes |
+| `PLUGLMS_APT_KEYRING_DIR` | `/etc/apt/keyrings` | where the Docker apt key is stored |
+| `PLUGLMS_APT_SOURCES_DIR` | `/etc/apt/sources.list.d` | where the Docker apt source is written |
+| `PLUGLMS_DOCKER_MIRRORS` | Docker, Aliyun and Tencent | comma separated list of the Docker download mirrors |
+| `PLUGLMS_ASSUME_YES` | `0` | `1` answers every confirmation with yes |
+| `PLUGLMS_SKIP_SELF_UPDATE` | `0` | `1` keeps the local installer and stack definition instead of downloading the ones of the new tag |
+
+The `apt` calls of the installer touch only the Docker source list and never wait longer than 15
+seconds for a mirror, so an unreachable regional mirror cannot block the installation.
 
 - App: `http://SERVER_IP:8080`
 - Health endpoint: `http://SERVER_IP:8080/api/health`
 - The super admin password is stored encrypted in `.env`
   (`SUPER_ADMIN_PASSWORD_ENCRYPTED`, AES-256-GCM with `SETTINGS_ENCRYPTION_KEY`) — the plain
-  password is never written to the file. Rotate it with
-  `sudo bash deploy/install.sh --rotate-admin-password`.
+  password is never written to the file. To rotate it, run the helper of the tools image and
+  copy the printed `ENCRYPTED=` payload into `SUPER_ADMIN_PASSWORD_ENCRYPTED`:
+
+```bash
+export NEW_SUPER_ADMIN_PASSWORD='<new-password>'
+sudo -E docker compose --project-name pluglms --env-file /opt/pluglms/.env \
+  -f /opt/pluglms/compose.yml run --rm -T -e NEW_SUPER_ADMIN_PASSWORD migrate \
+  node scripts/rotate-super-admin-password.js --apply
+```
 
 ### Required runtime configuration
 
