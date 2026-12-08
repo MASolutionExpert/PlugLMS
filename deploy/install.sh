@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 
 INSTALLER_VERSION="2.0.0"
-DEFAULT_TAG="0.2.0-alpha.20"
+DEFAULT_TAG="0.2.0-alpha.21"
 RELEASE_REPO="MASolutionExpert/PlugLMS"
 RAW_BASE="https://raw.githubusercontent.com/${RELEASE_REPO}"
 API_BASE="https://api.github.com/repos/${RELEASE_REPO}"
@@ -1150,7 +1150,7 @@ Commands:
   menu                 interactive menu (the default on a terminal)
 
 Options:
-  --tag <version>      the release to install or to update to (for example 0.2.0-alpha.20)
+  --tag <version>      the release to install or to update to (for example 0.2.0-alpha.21)
   --service <name>     the service to show the logs of (app, db, migrate)
   --file <path>        the backup file to restore
   --from-url <url>     the source database URL for import-db
@@ -1160,7 +1160,7 @@ Options:
   -v, --version        show the installer version
 
 Examples:
-  sudo bash deploy/install.sh install --tag 0.2.0-alpha.20
+  sudo bash deploy/install.sh install --tag 0.2.0-alpha.21
   sudo bash deploy/install.sh update --yes
   sudo bash deploy/install.sh rollback
   sudo bash deploy/install.sh status

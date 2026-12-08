@@ -86,15 +86,30 @@ jobs:
 
       # The PostgreSQL image is mirrored into GHCR as well. The installer pulls
       # the database from GHCR, so a server that cannot reach Docker Hub can
-      # still install PlugLMS. The upstream manifest list is copied as is, so
-      # the mirror stays multi-architecture and identical to the official image.
+      # still install PlugLMS.
+      #
+      # The mirror is a wrapper around the official image: the wrapper carries
+      # the `org.opencontainers.image.source` label of this repository, so the
+      # package is linked to the repository and the GitHub token of this
+      # workflow is allowed to push it. A plain `imagetools create` copies the
+      # upstream manifest without that label and is refused with
+      # `403 write_package`.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
       - name: Mirror the PostgreSQL image to GHCR
+        env:
+          OWNER_LC: ${{ steps.norm.outputs.owner_lc }}
         run: |
-          docker buildx imagetools create \
-            --tag "ghcr.io/${{ steps.norm.outputs.owner_lc }}/pluglms-postgres:16-alpine" \
-            postgres:16-alpine
-          docker buildx imagetools inspect \
-            "ghcr.io/${{ steps.norm.outputs.owner_lc }}/pluglms-postgres:16-alpine"
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --file deploy/postgres-mirror.Dockerfile \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.title=PlugLMS PostgreSQL mirror" \
+            --tag "ghcr.io/${OWNER_LC}/pluglms-postgres:16-alpine" \
+            --push \
+            .
 
       # Fail loudly if a tag is not retrievable; a silently-broken image must
       # never reach an operator's server.
@@ -103,20 +118,17 @@ jobs:
           OWNER_LC: ${{ steps.norm.outputs.owner_lc }}
           VER_LC: ${{ steps.norm.outputs.ver }}
         run: |
-          for image in "pluglms" "pluglms-tools"; do
+          for image in "pluglms:${VER_LC}" "pluglms-tools:${VER_LC}" "pluglms-postgres:16-alpine"; do
             for i in 1 2 3; do
-              if docker buildx imagetools inspect "ghcr.io/${OWNER_LC}/${image}:${VER_LC}" > /dev/null; then
-                echo "Verified ghcr.io/${OWNER_LC}/${image}:${VER_LC} is pullable."
+              if docker buildx imagetools inspect "ghcr.io/${OWNER_LC}/${image}" > /dev/null; then
+                echo "Verified ghcr.io/${OWNER_LC}/${image} is pullable."
                 break
               fi
               if [ "${i}" = "3" ]; then
-                echo "::error::ghcr.io/${OWNER_LC}/${image}:${VER_LC} was not retrievable after the push."
+                echo "::error::ghcr.io/${OWNER_LC}/${image} was not retrievable after the push."
                 exit 1
               fi
               echo "Attempt ${i} for ${image} failed; retrying in 15s..."
               sleep 15
             done
           done
-          docker buildx imagetools inspect \
-            "ghcr.io/${OWNER_LC}/pluglms-postgres:16-alpine" \
-            || { echo "::error::the PostgreSQL mirror is not retrievable."; exit 1; }
