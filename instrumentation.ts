@@ -37,7 +37,9 @@ export async function register(): Promise<void> {
   // - JOIN_LINK_TTL_HOURS (the lifetime of a participant join link; an unusable value would
   //   break the first import instead of failing here),
   // - MAINTENANCE_ENABLED (the housekeeping switch; an unusable value would silently run
-  //   the wrong behaviour instead of failing here).
+  //   the wrong behaviour instead of failing here),
+  // - the SMS environment fallback (the console driver writes the one-time codes to the log;
+  //   on a production server it needs the explicit ALLOW_CONSOLE_SMS=true opt-in).
   if (process.env.NODE_ENV === 'production') {
     const { assertJwtSecretsConfigured } = await import('./lib/jwt');
     assertJwtSecretsConfigured();
@@ -49,6 +51,8 @@ export async function register(): Promise<void> {
     assertJoinLinkTtlConfigured();
     const { assertMaintenanceConfigured } = await import('./lib/maintenance');
     assertMaintenanceConfigured();
+    const { assertSmsEnvironmentConfigured } = await import('./lib/sms-config');
+    assertSmsEnvironmentConfigured();
   }
 
   // The housekeeping flag is read once, here: an unusable value stops the boot instead

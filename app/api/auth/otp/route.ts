@@ -3,6 +3,7 @@ import { normalizePhone, isValidIranMobile } from '@/lib/shared';
 import { prisma } from '@/lib/prisma';
 import { hashOtp } from '@/lib/crypto';
 import { sendOtp } from '@/lib/sms';
+import { SmsProviderConfigError } from '@/lib/sms-config';
 import { applyRuntimeSettings } from '@/lib/settings';
 import { logAudit } from '@/lib/audit';
 import { requestMeta } from '@/lib/http';
@@ -39,7 +40,25 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'برای ارسال مجدد کمی صبر کنید' }, { status: 409 });
   }
 
-  await applyRuntimeSettings();
+  // A broken SMS configuration is reported to the participant instead of silently
+  // pretending that a code was sent.
+  try {
+    await applyRuntimeSettings();
+  } catch (err) {
+    if (!(err instanceof SmsProviderConfigError)) throw err;
+    console.error('[auth/otp] the SMS provider is not usable:', err.message);
+    await logAudit({
+      userId: user.id,
+      action: 'otp_send_failed',
+      entity: 'user',
+      entityId: user.id,
+      ...requestMeta(request),
+    });
+    return NextResponse.json(
+      { error: 'ارسال پیامک به دلیل پیکربندی نادرست سرویس پیامک ممکن نیست؛ با مدیر سامانه تماس بگیرید' },
+      { status: 503 },
+    );
+  }
 
   const code = String(randomInt(100000, 999999));
   await prisma.otpCode.create({
@@ -51,7 +70,24 @@ export async function POST(request: NextRequest) {
     },
   });
 
-  const result = await sendOtp(phone, code);
+  let result;
+  try {
+    result = await sendOtp(phone, code);
+  } catch (err) {
+    if (!(err instanceof SmsProviderConfigError)) throw err;
+    console.error('[auth/otp] the SMS provider is not usable:', err.message);
+    await logAudit({
+      userId: user.id,
+      action: 'otp_send_failed',
+      entity: 'user',
+      entityId: user.id,
+      ...requestMeta(request),
+    });
+    return NextResponse.json(
+      { error: 'ارسال پیامک به دلیل پیکربندی نادرست سرویس پیامک ممکن نیست؛ با مدیر سامانه تماس بگیرید' },
+      { status: 503 },
+    );
+  }
   await logAudit({
     userId: user.id,
     action: result.success ? 'otp_requested' : 'otp_send_failed',

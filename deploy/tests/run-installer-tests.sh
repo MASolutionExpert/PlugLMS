@@ -10,6 +10,7 @@
 #   3. DATABASE_URL_CONTAINER for a local and for an external database
 #   4. the tools image pull (and the abort when the tools image is missing)
 #   5. the super-admin password rotation
+#   6. the SMS provider configuration (the console driver needs an explicit opt-in)
 #
 # Usage: bash deploy/tests/run-installer-tests.sh
 set -uo pipefail
@@ -28,7 +29,7 @@ unset DATABASE_URL DATABASE_URL_CONTAINER POSTGRES_USER POSTGRES_PASSWORD \
   POSTGRES_DB APP_PORT APP_ORIGIN JWT_ACCESS_SECRET JWT_REFRESH_SECRET \
   SETTINGS_ENCRYPTION_KEY OTP_PEPPER GHCR_OWNER IMAGE_TAG \
   SUPER_ADMIN_USERNAME SUPER_ADMIN_PASSWORD SUPER_ADMIN_PASSWORD_ENCRYPTED \
-  NEW_SUPER_ADMIN_PASSWORD
+  NEW_SUPER_ADMIN_PASSWORD SMS_PROVIDER ALLOW_CONSOLE_SMS
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${TESTS_DIR}/../.." && pwd)"
@@ -102,7 +103,7 @@ JWT_REFRESH_SECRET=9a8b7c6d5e4f3021223344556677889900112233445566778899001122334
 SETTINGS_ENCRYPTION_KEY=2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809
 OTP_PEPPER=8f4c2a1b9e7d6c5a4b3f2e1d0c9b8a7f
 GHCR_OWNER=masolutionexpert
-IMAGE_TAG=0.2.0-alpha.17
+IMAGE_TAG=0.2.0-alpha.18
 SUPER_ADMIN_USERNAME=admin
 SUPER_ADMIN_PASSWORD=old-plain-password
 ENV
@@ -152,17 +153,17 @@ scenario_tag_derivation() {
   cat > "${SANDBOX}/releases.json" <<'JSON'
 [
   { "tag_name": "v0.2.0-alpha.99", "draft": true },
-  { "tag_name": "v0.2.0-alpha.17", "draft": false }
+  { "tag_name": "v0.2.0-alpha.18", "draft": false }
 ]
 JSON
   export MOCK_CURL_FILE="${SANDBOX}/releases.json"
 
   run_case "${CASE_TAG}"
-  check "the published release is used and the draft is skipped" "$(case_value TAG)" "0.2.0-alpha.17"
+  check "the published release is used and the draft is skipped" "$(case_value TAG)" "0.2.0-alpha.18"
 
   build_minimal_path
   CASE_OUTPUT="$(PATH="${MOCK_BIN}:${MINIMAL_BIN}" "${BASH_BIN}" "${SANDBOX}/case.sh" 2>&1)"
-  check "the fallback parser (no jq) returns the same tag" "$(case_value TAG)" "0.2.0-alpha.17"
+  check "the fallback parser (no jq) returns the same tag" "$(case_value TAG)" "0.2.0-alpha.18"
 
   # GitHub cannot be reached: the installer has to fall back to DEFAULT_TAG.
   unset MOCK_CURL_FILE
@@ -264,7 +265,7 @@ CASE_FETCH_IMAGE="$(cat <<'EOS'
 set --
 source "${INSTALLER_PATH}"
 GHCR_OWNER="masolutionexpert"
-IMAGE_TAG="0.2.0-alpha.17"
+IMAGE_TAG="0.2.0-alpha.18"
 rc=0
 fetch_image || rc=$?
 printf 'RC=%s\n' "${rc}"
@@ -281,10 +282,10 @@ scenario_tools_image_pull() {
   log_content="$(cat "${MOCK_LOG}")"
   check_zero "both images are pulled" "$(case_value RC)"
   check_contains "the application image is pulled" "${log_content}" \
-    "docker pull ghcr.io/masolutionexpert/pluglms:0.2.0-alpha.17"
+    "docker pull ghcr.io/masolutionexpert/pluglms:0.2.0-alpha.18"
   check_contains "the tools image is pulled" "${log_content}" \
-    "docker pull ghcr.io/masolutionexpert/pluglms-tools:0.2.0-alpha.17"
-  check "the tag is stored in the .env" "$(case_value ENV_TAG)" "0.2.0-alpha.17"
+    "docker pull ghcr.io/masolutionexpert/pluglms-tools:0.2.0-alpha.18"
+  check "the tag is stored in the .env" "$(case_value ENV_TAG)" "0.2.0-alpha.18"
   check "the owner is stored in the .env" "$(case_value ENV_OWNER)" "masolutionexpert"
 
   # A missing tools image must stop the update.
@@ -335,6 +336,74 @@ scenario_password_rotation() {
 }
 
 # ---------------------------------------------------------------------------
+# 6. the SMS provider configuration
+# ---------------------------------------------------------------------------
+
+CASE_SMS="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+rc=0
+ensure_sms_configuration || rc=$?
+printf 'RC=%s\n' "${rc}"
+printf 'PROVIDER=%s\n' "$(env_get SMS_PROVIDER)"
+printf 'ALLOW=%s\n' "$(env_get ALLOW_CONSOLE_SMS)"
+EOS
+)"
+
+CASE_FRESH_ENV="$(cat <<'EOS'
+set --
+source "${INSTALLER_PATH}"
+rm -f "${ENV_FILE}"
+write_fresh_env
+printf 'PROVIDER=%s\n' "$(env_get SMS_PROVIDER)"
+printf 'ALLOW=%s\n' "$(env_get ALLOW_CONSOLE_SMS)"
+EOS
+)"
+
+scenario_sms_configuration() {
+  printf 'SMS provider configuration\n'
+
+  # Without a provider the installer must not pick a driver on its own.
+  new_sandbox
+  run_case "${CASE_SMS}"
+  check_nonzero "an empty provider is refused" "$(case_value RC)"
+  check_contains "the error names the supported providers" "${CASE_OUTPUT}" "kavenegar"
+
+  new_sandbox
+  printf 'SMS_PROVIDER=kavenegar\n' >> "${SANDBOX}/.env"
+  run_case "${CASE_SMS}"
+  check_zero "kavenegar is accepted" "$(case_value RC)"
+
+  # The console driver writes the one-time codes to the server log.
+  new_sandbox
+  printf 'SMS_PROVIDER=console\nALLOW_CONSOLE_SMS=false\n' >> "${SANDBOX}/.env"
+  run_case "${CASE_SMS}"
+  check_nonzero "the console provider is refused without the opt-in" "$(case_value RC)"
+  check_contains "the error names the opt-in" "${CASE_OUTPUT}" "ALLOW_CONSOLE_SMS=true"
+
+  new_sandbox
+  printf 'SMS_PROVIDER=console\nALLOW_CONSOLE_SMS=true\n' >> "${SANDBOX}/.env"
+  run_case "${CASE_SMS}"
+  check_zero "the console provider is accepted with the opt-in" "$(case_value RC)"
+
+  new_sandbox
+  printf 'SMS_PROVIDER=twilio\n' >> "${SANDBOX}/.env"
+  run_case "${CASE_SMS}"
+  check_nonzero "an unknown provider is refused" "$(case_value RC)"
+
+  new_sandbox
+  printf 'SMS_PROVIDER=twilio\nALLOW_CONSOLE_SMS=maybe\n' >> "${SANDBOX}/.env"
+  run_case "${CASE_SMS}"
+  check_nonzero "an unusable opt-in is refused" "$(case_value RC)"
+
+  # A fresh .env must not select the console driver.
+  new_sandbox
+  run_case "${CASE_FRESH_ENV}"
+  check "a fresh .env selects kavenegar" "$(case_value PROVIDER)" "kavenegar"
+  check "a fresh .env does not enable the console driver" "$(case_value ALLOW)" "false"
+}
+
+# ---------------------------------------------------------------------------
 
 printf 'PlugLMS installer harness (mock Docker)\n\n'
 scenario_tag_derivation
@@ -342,6 +411,7 @@ scenario_backup_abort
 scenario_container_database_url
 scenario_tools_image_pull
 scenario_password_rotation
+scenario_sms_configuration
 
 printf '\n%s passed, %s failed\n' "${PASSED}" "${FAILED}"
 [[ "${FAILED}" -eq 0 ]]

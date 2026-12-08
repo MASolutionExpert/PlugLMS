@@ -24,10 +24,12 @@ import {
   SETTING_KEYS,
   SettingsDecryptionError,
   getMaskedSettings,
+  getSmsSettings,
   invalidateSettingsCache,
   readSettings,
   saveSmsSettings,
 } from './settings';
+import { SmsProviderConfigError } from './sms-config';
 
 const mockFindMany = prisma.setting.findMany as unknown as jest.Mock;
 const mockUpsert = prisma.setting.upsert as unknown as jest.Mock;
@@ -99,5 +101,25 @@ describe('the settings cache', () => {
     expect(masked.plugnmeet.apiKeyConfigured).toBe(true);
     expect(masked.plugnmeet.apiSecretConfigured).toBe(true);
     expect(JSON.stringify(masked)).not.toContain('decrypted:cipher-text');
+  });
+
+  it('rejects an unknown provider name instead of falling back to another driver', async () => {
+    mockFindMany.mockResolvedValue([{ key: SETTING_KEYS.smsProvider, value: 'twilio' }]);
+
+    await expect(getSmsSettings()).rejects.toBeInstanceOf(SmsProviderConfigError);
+  });
+
+  it('uses the environment only as a fallback', async () => {
+    mockFindMany.mockResolvedValue([]);
+    const previous = process.env.SMS_PROVIDER;
+
+    process.env.SMS_PROVIDER = 'kavenegar';
+    expect((await getSmsSettings()).provider).toBe('kavenegar');
+
+    delete process.env.SMS_PROVIDER;
+    expect((await getSmsSettings()).provider).toBe('console');
+
+    if (previous === undefined) delete process.env.SMS_PROVIDER;
+    else process.env.SMS_PROVIDER = previous;
   });
 });

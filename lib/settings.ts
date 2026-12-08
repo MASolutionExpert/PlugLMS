@@ -2,6 +2,9 @@ import { prisma } from './prisma';
 import { decryptSecret, encryptSecret } from './crypto';
 import { configureSms } from './sms';
 import { configurePlugnmeet } from './plugnmeet';
+import { parseSmsProviderName, type SmsProviderName } from './sms-config';
+
+export type { SmsProviderName };
 
 /**
  * System settings (super admin panel). Sensitive values are stored encrypted with AES-256-GCM and
@@ -19,8 +22,6 @@ export const SETTING_KEYS = {
 } as const;
 
 const SECRET_KEYS = new Set<string>([SETTING_KEYS.smsApiKey, SETTING_KEYS.plugnmeetApiKey, SETTING_KEYS.plugnmeetApiSecret]);
-
-export type SmsProviderName = 'console' | 'kavenegar';
 
 export interface SmsSettings {
   provider: SmsProviderName;
@@ -130,9 +131,12 @@ async function writeSetting(key: string, value: string, isSecret = false): Promi
 
 export async function getSmsSettings(): Promise<SmsSettings> {
   const map = await readSettings();
-  const provider = (map.get(SETTING_KEYS.smsProvider) || process.env.SMS_PROVIDER || 'console').toLowerCase();
+  // The panel value wins; the environment is the fallback. An unknown name is an error
+  // instead of a silent fallback to another driver.
+  const raw = (map.get(SETTING_KEYS.smsProvider) ?? process.env.SMS_PROVIDER ?? '').trim();
+  const provider = raw ? parseSmsProviderName(raw) : 'console';
   return {
-    provider: provider === 'kavenegar' ? 'kavenegar' : 'console',
+    provider,
     apiKey: map.get(SETTING_KEYS.smsApiKey) || process.env.KAVENEGAR_API_KEY || '',
     sender: map.get(SETTING_KEYS.smsSender) || process.env.KAVENEGAR_SENDER || '',
   };
@@ -189,7 +193,9 @@ export async function savePlugnmeetSettings(input: {
  */
 export async function applyRuntimeSettings(): Promise<{ sms: SmsSettings; plugnmeet: PlugnmeetSettings }> {
   const [sms, plugnmeet] = await Promise.all([getSmsSettings(), getPlugnmeetSettings()]);
-  configureSms(sms);
+  // The webinar client is configured first: a broken SMS configuration must not take the
+  // PlugNmeet client down with it.
   configurePlugnmeet(plugnmeet);
+  configureSms(sms);
   return { sms, plugnmeet };
 }

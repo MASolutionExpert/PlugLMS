@@ -69,8 +69,8 @@ project owner and cannot be changed without their approval.
 - No token, key, password or secret is ever written/committed into code, files, logs or chat.
   Sensitive configuration is kept only via `.env` (outside git) or the encrypted super-admin
   Settings (AES-256-GCM with `SETTINGS_ENCRYPTION_KEY`).
-- Passwords are stored with bcrypt (at least 10 rounds); OTP codes are stored hashed with SHA-256,
-  never in plain text.
+- Passwords are stored with bcrypt (at least 10 rounds); OTP codes are stored as HMAC-SHA-256
+  (the code is combined with `OTP_PEPPER`), never in plain text.
 - OTP: 6 digits, default expiry 120 seconds, max 5 attempts, send-rate limit (5 codes / 10 minutes
   per phone number), resend button with delay.
 - All user-related queries are scoped by the id and role from the token; a raw id sent from the
@@ -78,6 +78,11 @@ project owner and cannot be changed without their approval.
 - All endpoint input is validated with Zod (`lib/validation.ts`) before it reaches the database.
 - Phone numbers are normalized before storage (`+98`/`0098`/`9` → `09…`, Persian digits → Latin).
 - The settings API never returns a stored secret — only a "configured" flag.
+- The SMS provider is parsed strictly ("console" or "kavenegar"); an unknown name is an error,
+  never a silent fallback to another driver. The console driver writes the one-time code to the
+  server log, so it is a development tool: on a production server it is refused unless the
+  operator sets `ALLOW_CONSOLE_SMS=true` explicitly, and the application refuses to start with
+  it.
 
 ## 5) Development phases — each phase starts and closes with owner approval
 

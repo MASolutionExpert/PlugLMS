@@ -51,7 +51,7 @@ ENV_FILE=".env"
 HEALTH_PATH="/api/health"
 HEALTH_TIMEOUT_SECONDS=240
 HEALTH_POLL_SECONDS=5
-DEFAULT_TAG="0.2.0-alpha.17"
+DEFAULT_TAG="0.2.0-alpha.18"
 # The repository the installer asks for the published releases. The image tag
 # of an update is derived from the latest published release; the pinned
 # DEFAULT_TAG is only the fallback when GitHub cannot be reached.
@@ -59,7 +59,7 @@ RELEASE_REPO="MASolutionExpert/PlugLMS"
 # GHCR accepts repository paths in lowercase only, and the release tags are
 # published in lowercase; the owner is normalized on every run.
 DEFAULT_GHCR_OWNER="masolutionexpert"
-INSTALLER_VERSION="1.6.3"
+INSTALLER_VERSION="1.6.4"
 # The database is a host package, not a container: the application connects to
 # it over the loopback interface, so no database image is ever pulled.
 DB_HOST="127.0.0.1"
@@ -560,7 +560,11 @@ write_fresh_env() {
     printf 'SUPER_ADMIN_PASSWORD_ENCRYPTED=\n'
     printf 'SUPER_ADMIN_PHONE=\n\n'
     printf '# SMS (can be re-configured later from the super-admin panel)\n'
-    printf 'SMS_PROVIDER=console\n'
+    printf '# The provider is "kavenegar" or "console"; the console driver writes\n'
+    printf '# the one-time codes to the server log, so it needs the explicit\n'
+    printf '# ALLOW_CONSOLE_SMS=true opt-in on a production server.\n'
+    printf 'SMS_PROVIDER=kavenegar\n'
+    printf 'ALLOW_CONSOLE_SMS=false\n'
     printf 'KAVENEGAR_API_KEY=\n'
     printf 'KAVENEGAR_SENDER=\n\n'
     printf '# PlugNmeet (can be re-configured later from the super-admin panel)\n'
@@ -629,6 +633,58 @@ ensure_runtime_config() {
   fi
 }
 
+# The SMS driver is chosen explicitly: the console driver writes the one-time
+# codes to the server log, so it is a development tool and needs the explicit
+# ALLOW_CONSOLE_SMS=true opt-in on a production server. The application refuses
+# to start with the console provider, so the installer never leaves it there
+# without saying so.
+ensure_sms_configuration() {
+  local provider allow answer
+  allow="$(lowercase "$(env_get ALLOW_CONSOLE_SMS)")"
+  if [[ -z "${allow}" ]]; then
+    env_set ALLOW_CONSOLE_SMS "false"
+    allow="false"
+  fi
+  if [[ "${allow}" != "true" && "${allow}" != "false" ]]; then
+    err "ALLOW_CONSOLE_SMS in ${ENV_FILE} must be \"true\" or \"false\" (got '${allow}')"
+    return 1
+  fi
+  provider="$(lowercase "$(env_get SMS_PROVIDER)")"
+  if [[ -z "${provider}" ]]; then
+    if interactive; then
+      prompt answer "SMS provider (kavenegar or console)" ""
+      provider="$(lowercase "${answer}")"
+      [[ -n "${provider}" ]] && env_set SMS_PROVIDER "${provider}"
+    fi
+  fi
+  case "${provider}" in
+    kavenegar)
+      ok "the SMS provider is kavenegar"
+      ;;
+    console)
+      if [[ "${allow}" != "true" ]]; then
+        if ! interactive; then
+          err "SMS_PROVIDER=console in ${ENV_FILE} needs ALLOW_CONSOLE_SMS=true (the console driver writes the one-time codes to the server log); set SMS_PROVIDER=kavenegar instead"
+          return 1
+        fi
+        warn "the console SMS driver writes the one-time codes to the server log"
+        if ! confirm "Accept that risk and set ALLOW_CONSOLE_SMS=true on this server?" "no"; then
+          err "the console provider was not accepted; set SMS_PROVIDER=kavenegar instead"
+          return 1
+        fi
+        env_set ALLOW_CONSOLE_SMS "true"
+      fi
+      warn "the console SMS driver is enabled: the one-time codes are written to the server log"
+      ;;
+    *)
+      err "SMS_PROVIDER in ${ENV_FILE} must be \"kavenegar\" or \"console\" (got '${provider}')"
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+
 ensure_env() {
   step "Preparing the environment"
   local first_run=0 app_origin otp_pepper origin_default
@@ -671,6 +727,11 @@ ensure_env() {
       # The operator knows this password, so it is not shown again.
       ADMIN_PASSWORD_GENERATED=0
     fi
+    # The SMS driver is chosen here: the console driver writes the one-time codes
+    # to the server log, so it is only accepted with an explicit opt-in.
+    prompt ans "SMS provider (kavenegar or console)" "$(env_get SMS_PROVIDER)"
+    env_set SMS_PROVIDER "$(lowercase "${ans}")"
+    ensure_sms_configuration || die "the SMS provider configuration in ${ENV_FILE} is not usable"
     note "SMS and webinar (PlugNmeet) can be configured later from the super-admin panel."
     if confirm "Start the installation now?" "yes"; then
       confirm_run=1
@@ -682,6 +743,9 @@ ensure_env() {
   # The application refuses to start in production without an OTP pepper and a
   # public origin, so both are prepared before the stack is started.
   ensure_runtime_config
+  # The SMS provider is prepared before the stack is started: the application
+  # refuses to start with the console driver on a production server.
+  ensure_sms_configuration || die "the SMS provider configuration in ${ENV_FILE} is not usable"
   # The database target and the URL the containers use are prepared before the
   # checks below: an .env written by an older installer has neither of them.
   normalize_database_target
@@ -1699,6 +1763,9 @@ do_update() {
   # origin: both are prepared here, because the new image refuses to start
   # without them.
   ensure_runtime_config
+  # An .env written by an older installer selects the console driver, which the
+  # new image refuses on a production server: the operator has to decide here.
+  ensure_sms_configuration || die "the SMS provider configuration in ${ENV_FILE} is not usable; set SMS_PROVIDER=kavenegar (or console with ALLOW_CONSOLE_SMS=true) and run the installer again"
   # A failed backup aborts the update: the stack is not touched without a
   # recoverable copy of the database.
   if confirm "Back up the database before updating?" "yes"; then

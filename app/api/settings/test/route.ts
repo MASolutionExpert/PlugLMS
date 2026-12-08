@@ -5,6 +5,7 @@ import { logAudit } from '@/lib/audit';
 import { applyRuntimeSettings } from '@/lib/settings';
 import { plugnmeet } from '@/lib/plugnmeet';
 import { sendSms } from '@/lib/sms';
+import { SmsProviderConfigError } from '@/lib/sms-config';
 import { displayPhone, isValidIranMobile, normalizePhone } from '@/lib/shared';
 import { connectionTestSchema, parseBody } from '@/lib/validation';
 
@@ -16,7 +17,16 @@ export async function POST(request: NextRequest) {
   const parsed = parseBody(connectionTestSchema, await request.json().catch(() => null));
   if (!parsed.ok) return errorResponse(parsed.message);
 
-  await applyRuntimeSettings();
+  // The SMS configuration may be broken while the webinar client is fine; only the SMS
+  // test is refused in that case.
+  let smsConfigError: SmsProviderConfigError | null = null;
+  try {
+    await applyRuntimeSettings();
+  } catch (err) {
+    if (!(err instanceof SmsProviderConfigError)) throw err;
+    console.error('[settings/test] the SMS provider is not usable:', err.message);
+    smsConfigError = err;
+  }
 
   if (parsed.data.target === 'plugnmeet') {
     const result = await plugnmeet.testConnection();
@@ -28,6 +38,10 @@ export async function POST(request: NextRequest) {
       ...requestMeta(request),
     });
     return NextResponse.json(result);
+  }
+
+  if (smsConfigError) {
+    return errorResponse('پیکربندی سرویس پیامک نامعتبر است؛ ارسال پیامک آزمایشی ممکن نیست', 503);
   }
 
   const phone = normalizePhone(parsed.data.phone ?? '');

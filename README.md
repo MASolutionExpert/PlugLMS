@@ -95,7 +95,7 @@ run or a provisioning script should use:
 ```bash
 sudo bash deploy/install.sh --yes                       # install/repair, no prompts
 sudo bash deploy/install.sh --upgrade                   # pull the tag and recreate
-sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.17
+sudo bash deploy/install.sh --upgrade --image-tag 0.2.0-alpha.18
                                                         # upgrade to a specific tag
 sudo bash deploy/install.sh --rotate-admin-password     # rotate the super-admin password
 sudo bash deploy/install.sh --status                    # what is running right now
@@ -186,7 +186,9 @@ skill first.
 In the panel → **Settings**:
 
 - **SMS:** provider (console for development, Kavenegar for real SMS), API key, sender, and "send a
-  test message" — the test really sends through the configured driver.
+  test message" — the test really sends through the configured driver. The console driver writes
+  the one-time code to the server log, so it is refused on a production server unless
+  `ALLOW_CONSOLE_SMS=true` is set explicitly in `.env`.
 - **Webinar (PlugNmeet):** server URL, API key, API secret, and "test connection" — a real signed
   request to `<server>/auth/room/isRoomActive` proves the credentials. Keys are stored encrypted.
 
