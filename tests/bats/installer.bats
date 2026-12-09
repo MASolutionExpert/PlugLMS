@@ -260,3 +260,39 @@ teardown() { rm -f "${TEST_ENV}"; }
   [[ "${output}" == *"Run as root"* ]]
   [[ "${output}" != *"unbound variable"* ]]
 }
+
+@test "piped bootstrap asks for <raw-base>/scripts/<rel> (repo layout)" {
+  # Regression: the bootstrap fetched <raw-base>/project.conf, which is 404 —
+  # the file lives at scripts/project.conf. A fake curl serves the repo
+  # checkout by URL path, so this stays offline and catches the wrong layout.
+  SCRIPTS_DIR="$(cd "${BATS_TEST_DIRNAME}/../../scripts" && pwd)"
+  REPO="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
+  T="$(mktemp -d)"
+  mkdir "${T}/bin"
+  cat > "${T}/bin/curl" <<'FAKE'
+#!/usr/bin/env bash
+# Test fake: logs every URL, serves files from $FAKE_CURL_REPO by URL path.
+dest=""; prev=""
+for a in "$@"; do
+  [ "${prev}" = "-o" ] && dest="${a}"
+  prev="${a}"
+done
+url="${*: -1}"
+echo "${url}" >> "${FAKE_CURL_LOG}"
+rel="${url#*PlugLMS/main/}"
+[ "${rel}" = "${url}" ] && exit 22
+src="${FAKE_CURL_REPO}/${rel}"
+[ -f "${src}" ] || exit 22
+mkdir -p "$(dirname "${dest}")"
+cp "${src}" "${dest}"
+FAKE
+  chmod +x "${T}/bin/curl"
+  run env PATH="${T}/bin:${PATH}" FAKE_CURL_LOG="${T}/urls.log" FAKE_CURL_REPO="${REPO}" \
+    bash -c "cat '${SCRIPTS_DIR}/install.sh' | bash -s -- --dry-run"
+  [ "$status" -ne 0 ]
+  [[ "${output}" == *"Run as root"* ]]
+  [[ "${output}" != *"Cannot download"* ]]
+  grep -q "/main/scripts/project.conf" "${T}/urls.log"
+  grep -q "/main/scripts/lib/log.sh" "${T}/urls.log"
+  rm -rf "${T}"
+}

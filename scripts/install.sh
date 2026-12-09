@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 1.0.0
+# pluglms-deploy-version: 1.0.1
 # =============================================================================
 #  PlugLMS — one-line host installer and service menu (no Docker on the host)
 #
@@ -17,7 +17,7 @@
 set -Eeuo pipefail
 umask 027
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.0.1"
 
 # Used before project.conf exists (piped mode: curl … | bash). Keep in sync
 # with REPO_RAW_BASE in scripts/project.conf.
@@ -87,16 +87,18 @@ else
   SCRIPT_BASE="$(mktemp -d "${TMPDIR:-/tmp}/pluglms-deploy.XXXXXX")"
   trap 'rm -rf "${SCRIPT_BASE}"' EXIT
   bootstrap_fetch() {
-    # bootstrap_fetch <relative-path> — runs before the libs are loaded, so
-    # only plain curl/wget here (fetch_url does not exist yet).
-    local rel="$1" dest="${SCRIPT_BASE}/$1"
+    # bootstrap_fetch <relative-path-under-scripts/> — runs before the libs are
+    # loaded, so only plain curl/wget here (fetch_url does not exist yet).
+    # The repo path is scripts/<rel>; the local layout drops the scripts/ part.
+    local rel="$1"
+    local remote="scripts/${rel}" dest="${SCRIPT_BASE}/${rel}"
     mkdir -p "$(dirname "${dest}")"
     if command -v curl >/dev/null 2>&1; then
-      curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "${dest}" "${BOOTSTRAP_RAW_BASE}/${rel}"
+      curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "${dest}" "${BOOTSTRAP_RAW_BASE}/${remote}"
     else
-      wget -q -T 15 -t 3 -O "${dest}" "${BOOTSTRAP_RAW_BASE}/${rel}"
+      wget -q -T 15 -t 3 -O "${dest}" "${BOOTSTRAP_RAW_BASE}/${remote}"
     fi \
-      || { rm -rf "${SCRIPT_BASE}"; printf '[x] Cannot download %s from %s.\n' "${rel}" "${BOOTSTRAP_RAW_BASE}" >&2; exit 1; }
+      || { rm -rf "${SCRIPT_BASE}"; printf '[x] Cannot download %s from %s/%s.\n' "${rel}" "${BOOTSTRAP_RAW_BASE}" "${remote}" >&2; exit 1; }
   }
   printf '[+] Piped run: fetching the installer modules…\n'
   bootstrap_fetch "project.conf"
