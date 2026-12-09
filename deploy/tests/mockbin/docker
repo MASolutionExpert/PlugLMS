@@ -146,12 +146,14 @@ case "${1:-}" in
         if [[ "${service}" != "migrate" ]]; then
           exit 0
         fi
-        password="${NEW_SUPER_ADMIN_PASSWORD:-$(mock_env_value NEW_SUPER_ADMIN_PASSWORD)}"
+        # The real one-shot container receives these through compose
+        # interpolation of the env file only — never from the caller's shell.
+        password="$(mock_env_value NEW_SUPER_ADMIN_PASSWORD)"
         if [[ -z "${password}" ]]; then
           printf 'NEW_SUPER_ADMIN_PASSWORD is not set\n' >&2
           exit 1
         fi
-        key="${SETTINGS_ENCRYPTION_KEY:-$(mock_env_value SETTINGS_ENCRYPTION_KEY)}"
+        key="$(mock_env_value SETTINGS_ENCRYPTION_KEY)"
         if [[ -z "${key}" ]]; then
           printf 'SETTINGS_ENCRYPTION_KEY is not set\n' >&2
           exit 1

@@ -123,10 +123,29 @@ case_not_root_fails() {
 }
 
 case_no_docker_fails_without_apt() {
+  # Simulate a host without Docker Engine: shadow every binary on the current
+  # PATH except the docker* family. /usr/bin:/bin alone is not enough — on
+  # GitHub runners /usr/bin/docker exists and would pass `have docker`.
   mkdir -p "${SANDBOX}/bin-min"
   ln -s "${MOCKBIN}/id" "${SANDBOX}/bin-min/id"
   ln -s "${MOCKBIN}/curl" "${SANDBOX}/bin-min/curl"
-  OUT="$(PATH="${SANDBOX}/bin-min:/usr/bin:/bin" bash "${SANDBOX}/deploy/install.sh" install 2>&1)"; RC=$?
+  local docker_dir="" dir file base
+  if command -v docker >/dev/null 2>&1; then
+    docker_dir="$(dirname "$(command -v docker)")"
+  fi
+  local IFS=:
+  for dir in ${PATH}; do
+    unset IFS
+    [ -n "${docker_dir}" ] && [ "${dir}" = "${docker_dir}" ] && continue
+    [ -d "${dir}" ] || continue
+    for file in "${dir}"/*; do
+      [ -f "${file}" ] || continue
+      base="$(basename "${file}")"
+      case "${base}" in docker|dockerd|docker-compose|docker-credential-*) continue ;; esac
+      [ -e "${SANDBOX}/bin-min/${base}" ] || ln -s "${file}" "${SANDBOX}/bin-min/${base}" 2>/dev/null || true
+    done
+  done
+  OUT="$(PATH="${SANDBOX}/bin-min" bash "${SANDBOX}/deploy/install.sh" install 2>&1)"; RC=$?
   expect_rc 1 "missing Docker exits 1"
   expect_contains "Docker Engine is not installed" "missing Docker message"
   expect_contains "never installs packages itself" "no package manager promise"
