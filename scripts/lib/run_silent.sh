@@ -35,7 +35,9 @@ run_silent() {
   fi
   out="$("$@" 2>&1)" || rc=$?
   if [ "${rc}" -ne 0 ]; then
-    fail "Command failed (${label}): $*"
+    # The command line can carry secrets (env KEY=value prefixes); mask them
+    # before printing (regression: the generated admin password was logged).
+    fail "Command failed (${label}): $(mask_text "$*")"
     if [ -n "${out}" ]; then
       printf '%s\n' "$(mask_text "${out}")" | tail -40 >&2
       log_file "FAILED (${label}): $(mask_text "${out}" | tail -40 | tr '\n' ' ')"

@@ -461,3 +461,53 @@ FAKE
   [[ "${output}" == *"SELECT 1;"* ]]
   [[ "${output}" != *"run_as_root"* ]]
 }
+
+# ── db_seed env export (regression: plain node never loads .env) ──────────────
+@test "db_seed exports the .env values the plain-node seed needs" {
+  # Regression: prisma/seed.js is run with plain node and reads DATABASE_URL,
+  # the admin username and the encrypted password from the environment; the
+  # installer never loaded .env, so the seed always failed with
+  # "DATABASE_URL is not set".
+  cat > "${TEST_ENV}" <<'EOF'
+DATABASE_URL='postgresql://u:p%40ss@127.0.0.1:5432/pluglms?schema=public'
+SUPER_ADMIN_USERNAME='superadmin'
+SUPER_ADMIN_PASSWORD_ENCRYPTED='iv:tag:payload'
+SETTINGS_ENCRYPTION_KEY='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+EOF
+  INSTALL_DIR="$(mktemp -d)"
+  SEED_COMMAND="node prisma/seed.js"
+  MIGRATE_COMMAND="npx prisma migrate deploy"
+  # db_seed runs the command inside a subshell, so the stub writes the child
+  # environment to a file instead of a variable (variables set in a subshell
+  # are lost when the subshell exits).
+  capfile="$(mktemp)"
+  run_silent() { # stub: capture the environment the command would run with
+    shift
+    env > "${capfile}"
+    printf 'seeded\n'
+  }
+  run db_seed
+  rm -rf "${INSTALL_DIR}"
+  [ "${status}" -eq 0 ]
+  grep -Fq "DATABASE_URL=postgresql://u:p%40ss@127.0.0.1:5432/pluglms?schema=public" "${capfile}"
+  grep -Fq "SUPER_ADMIN_USERNAME=superadmin" "${capfile}"
+  grep -Fq "SUPER_ADMIN_PASSWORD_ENCRYPTED=iv:tag:payload" "${capfile}"
+  grep -Fq "SETTINGS_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" "${capfile}"
+  rm -f "${capfile}"
+}
+
+# ── run_silent masking (regression: the admin password was logged) ────────────
+@test "run_silent masks registered secrets in the failure line" {
+  # Regression: on failure run_silent printed the raw command, which carried
+  # the generated super-admin password in plain text into the log.
+  source "${LIB}/log.sh"
+  source "${LIB}/run_silent.sh"
+  INSTALL_LOG="$(mktemp)"
+  mask_register "topsecret"
+  run run_silent "leaky step" env NEW_SUPER_ADMIN_PASSWORD=topsecret false
+  rm -f "${INSTALL_LOG}"
+  [ "$status" -eq 1 ]
+  [[ "${output}" == *"Command failed (leaky step)"* ]]
+  [[ "${output}" != *"topsecret"* ]]
+  [[ "${output}" == *"NEW_SUPER_ADMIN_PASSWORD=****"* ]]
+}

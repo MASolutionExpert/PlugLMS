@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 1.0.5
+# pluglms-deploy-version: 1.0.6
 # =============================================================================
 #  PlugLMS — one-line host installer and service menu (no Docker on the host)
 #
@@ -17,7 +17,7 @@
 set -Eeuo pipefail
 umask 027
 
-SCRIPT_VERSION="1.0.5"
+SCRIPT_VERSION="1.0.6"
 
 # Used before project.conf exists (piped mode: curl … | bash). Keep in sync
 # with REPO_RAW_BASE in scripts/project.conf.
@@ -321,10 +321,20 @@ install_admin_credential() {
     SUPERADMIN_PASS="$(gen_secret b64url24)"
   fi
   mask_register "${SUPERADMIN_PASS}"
+  # The helper is a plain node process: it reads SETTINGS_ENCRYPTION_KEY from
+  # the environment and never loads .env itself (regression: the piped install
+  # path does not export .env, so the helper always failed with "SETTINGS_
+  # ENCRYPTION_KEY is not configured"). The key is passed explicitly from .env
+  # and registered for masking (it would otherwise appear in the failure line).
+  local enc_key
+  enc_key="$(env_get SETTINGS_ENCRYPTION_KEY)"
+  [ -n "${enc_key}" ] || die "SETTINGS_ENCRYPTION_KEY is missing from ${ENV_FILE}."
+  mask_register "${enc_key}"
   local out
-  out="$(cd "${INSTALL_DIR}" && NEW_SUPER_ADMIN_PASSWORD="${SUPERADMIN_PASS}" \
-    mask_register "${SUPERADMIN_PASS}"; run_silent "encrypt admin password" \
-    env NEW_SUPER_ADMIN_PASSWORD="${SUPERADMIN_PASS}" "$(node_bin)" scripts/rotate-super-admin-password.js --encrypt-only)" \
+  out="$(cd "${INSTALL_DIR}" && run_silent "encrypt admin password" \
+    env SETTINGS_ENCRYPTION_KEY="${enc_key}" \
+    NEW_SUPER_ADMIN_PASSWORD="${SUPERADMIN_PASS}" "$(node_bin)" \
+    scripts/rotate-super-admin-password.js --encrypt-only)" \
     || die "Encrypting the super-admin password failed."
   local payload="${out#*ENCRYPTED=}"
   payload="${payload%%$'\n'*}"
@@ -380,6 +390,13 @@ install_now() {
   env_set "SUPER_ADMIN_USERNAME" "${SUPERADMIN_USER}"
   install_admin_credential
   env_write_optional
+  # Regression: the first install never created the schema or the super admin
+  # (only the update flow ran migrate + seed), so the app started on an empty
+  # database. Run both after the secrets are written (the seed needs the
+  # encrypted super-admin password) and before the first start.
+  step "Database schema and seed"
+  db_migrate
+  db_seed
   step "Ownership and systemd"
   chown_app
   unit_write

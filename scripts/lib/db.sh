@@ -90,9 +90,27 @@ db_migrate() {
 
 db_seed() {
   # db_seed — idempotent seed (roles + super admin).
+  # The seed is a plain node process: it reads the database URL, the admin
+  # username and the encrypted password from the environment and never loads
+  # .env itself (regression: the seed failed with "DATABASE_URL is not set").
+  # The values are exported for this subshell only and stay masked in logs.
+  local db_url admin_user admin_phone admin_pass enc_key
+  db_url="${DATABASE_URL:-$(env_get DATABASE_URL)}"
+  admin_user="$(env_get SUPER_ADMIN_USERNAME)"
+  admin_phone="$(env_get SUPER_ADMIN_PHONE)"
+  admin_pass="$(env_get SUPER_ADMIN_PASSWORD_ENCRYPTED)"
+  enc_key="$(env_get SETTINGS_ENCRYPTION_KEY)"
+  mask_register "${admin_pass}"
+  mask_register "${enc_key}"
   # Intentional word splitting: SEED_COMMAND holds several words.
   # shellcheck disable=SC2086
-  ( cd "${INSTALL_DIR}" && run_silent "seed" ${SEED_COMMAND} ) || die "Seeding failed."
+  ( cd "${INSTALL_DIR}" \
+      && DATABASE_URL="${db_url}" \
+         SUPER_ADMIN_USERNAME="${admin_user}" \
+         SUPER_ADMIN_PHONE="${admin_phone}" \
+         SUPER_ADMIN_PASSWORD_ENCRYPTED="${admin_pass}" \
+         SETTINGS_ENCRYPTION_KEY="${enc_key}" \
+         run_silent "seed" ${SEED_COMMAND} ) || die "Seeding failed."
 }
 
 db_backup() {
