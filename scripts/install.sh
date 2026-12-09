@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 1.0.3
+# pluglms-deploy-version: 1.0.4
 # =============================================================================
 #  PlugLMS — one-line host installer and service menu (no Docker on the host)
 #
@@ -17,7 +17,7 @@
 set -Eeuo pipefail
 umask 027
 
-SCRIPT_VERSION="1.0.3"
+SCRIPT_VERSION="1.0.4"
 
 # Used before project.conf exists (piped mode: curl … | bash). Keep in sync
 # with REPO_RAW_BASE in scripts/project.conf.
@@ -300,13 +300,8 @@ source_fetch() {
       update_fetch_source "${tag}" || die "Fetching ${tag} failed."
     else
       info "Cloning ${REPO_URL} (${tag})…"
-      git clone --no-checkout "${REPO_URL}" "${INSTALL_DIR}" >/dev/null 2>&1 \
-        || die "git clone failed."
-      git -C "${INSTALL_DIR}" fetch origin tag "${tag}" --force >/dev/null 2>&1 || true
-      git -C "${INSTALL_DIR}" checkout -f "${tag}" >/dev/null 2>&1 \
-        || git -C "${INSTALL_DIR}" checkout -f origin/HEAD >/dev/null 2>&1 \
-        || die "git checkout ${tag} failed."
-      git -C "${INSTALL_DIR}" clean -fd >/dev/null 2>&1 || true
+      install_clone_source "${tag}" \
+        || die "Cloning ${REPO_URL} (${tag}) failed — see the git errors above."
     fi
   fi
   [ -f "${INSTALL_DIR}/package.json" ] || die "No package.json in ${INSTALL_DIR} — wrong source?"

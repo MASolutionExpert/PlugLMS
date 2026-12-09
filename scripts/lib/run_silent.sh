@@ -23,21 +23,24 @@ mask_text() {
 run_silent() {
   # run_silent <label> <command...>
   # Output is hidden when the command succeeds; on failure it is printed and
-  # logged, with every registered secret masked first.
+  # logged, with every registered secret masked first. The exit status of the
+  # command is preserved (regression: "rc=$?" inside the "if !" branch always
+  # read 0, so a failed command returned success and callers never retried or
+  # rolled back).
   local label="$1"; shift
-  local out rc
+  local out rc=0
   if [ "${DRY_RUN:-0}" = "1" ]; then
     printf '%b[dry-run]%b %s\n' "${C_DIM}" "${C_RESET}" "run_silent ${label}: $*"
     return 0
   fi
-  if ! out="$("$@" 2>&1)"; then
-    rc=$?
+  out="$("$@" 2>&1)" || rc=$?
+  if [ "${rc}" -ne 0 ]; then
     fail "Command failed (${label}): $*"
     if [ -n "${out}" ]; then
       printf '%s\n' "$(mask_text "${out}")" | tail -40 >&2
       log_file "FAILED (${label}): $(mask_text "${out}" | tail -40 | tr '\n' ' ')"
     fi
-    return "${rc:-1}"
+    return "${rc}"
   fi
   [ -n "${out}" ] && log_file "OK (${label}): $(mask_text "${out}" | tail -5 | tr '\n' ' ')"
   return 0

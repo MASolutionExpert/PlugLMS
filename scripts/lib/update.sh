@@ -24,6 +24,37 @@ latest_remote_tag() {
   printf '%s\n' "${out}" | awk -F'/' '{print $NF}' | sort -V | tail -1
 }
 
+install_clone_source() {
+  # install_clone_source <tag> — populate INSTALL_DIR from the repo WITHOUT a
+  # plain "git clone": logs/ and data/ already live inside INSTALL_DIR at
+  # install time, so "git clone <url> <dir>" always failed with "fatal:
+  # destination path … already exists and is not an empty directory". git init
+  # + fetch + checkout works in a non-empty directory and leaves .git behind
+  # for later updates. Git errors go through run_silent (logged, not
+  # swallowed), and the fetch is retried for slow/filtered GitHub connections.
+  local tag="$1" attempt
+  run_silent "git init" git init -q -b main "${INSTALL_DIR}" || return 1
+  if ! run_silent "git remote add origin" git -C "${INSTALL_DIR}" remote add origin "${REPO_URL}"; then
+    run_silent "git remote set-url origin" git -C "${INSTALL_DIR}" remote set-url origin "${REPO_URL}" || return 1
+  fi
+  for attempt in 1 2 3; do
+    if run_silent "git fetch ${tag} (attempt ${attempt}/3)" \
+      git -C "${INSTALL_DIR}" fetch --force origin tag "${tag}"; then
+      break
+    fi
+    if [ "${attempt}" = "3" ]; then
+      fail "git fetch ${tag} failed after 3 attempts from ${REPO_URL}."
+      return 1
+    fi
+    warn "git fetch failed (attempt ${attempt}/3) — retrying…"
+    sleep "${CLONE_RETRY_PAUSE:-3}"
+  done
+  run_silent "git checkout ${tag}" git -C "${INSTALL_DIR}" checkout -f "${tag}" || return 1
+  # Untracked strays go, but never data/ or logs/ (install log + app data).
+  run_silent "git clean" git -C "${INSTALL_DIR}" clean -fd -e data -e logs || true
+  return 0
+}
+
 version_newer() {
   # version_newer <a> <b> — 0 when a > b (dpkg is preinstalled on Debian/Ubuntu).
   local a="${1#v}" b="${2#v}"
@@ -79,7 +110,7 @@ update_rollback() {
     info "Restoring source to ${prev_commit}…"
     git -C "${INSTALL_DIR}" fetch origin main >/dev/null 2>&1 || true
     git -C "${INSTALL_DIR}" checkout -f "${prev_commit}" >/dev/null 2>&1 || true
-    git -C "${INSTALL_DIR}" clean -fd >/dev/null 2>&1 || true
+    git -C "${INSTALL_DIR}" clean -fd -e data -e logs >/dev/null 2>&1 || true
         # BUILD_COMMANDS may hold shell syntax (&&) and runs via bash -c.
     ( cd "${INSTALL_DIR}" && run_silent "rollback build" bash -c "${BUILD_COMMANDS}" ) || true
   fi
@@ -155,7 +186,7 @@ update_fetch_source() {
     ask_yes_no "Discard local changes and continue?" n PLUGLMS_DISCARD_LOCAL || return 1
   fi
   git -C "${INSTALL_DIR}" checkout -f "${tag}" || { fail "git checkout ${tag} failed."; return 1; }
-  git -C "${INSTALL_DIR}" clean -fd >/dev/null 2>&1 || true
+  git -C "${INSTALL_DIR}" clean -fd -e data -e logs >/dev/null 2>&1 || true
   return 0
 }
 

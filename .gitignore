@@ -11,6 +11,10 @@ build/
 # Prisma
 prisma/*.db
 
+# Runtime data — created on the server, never touched by checkouts/updates
+data/
+.pluglms-migrate-started
+
 # Environment / secrets — never commit
 .env
 .env.*

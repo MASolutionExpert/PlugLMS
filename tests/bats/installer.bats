@@ -222,6 +222,20 @@ teardown() { rm -f "${TEST_ENV}"; }
   mask_register ""
   [ "$(mask_text "plain")" = "plain" ]
 }
+@test "run_silent preserves the command's failure status" {
+  # Regression: rc=$? inside the "if !" branch always read 0, so a failed
+  # command returned success and callers (clone retries, update rollback)
+  # never saw the failure.
+  source "${LIB}/log.sh"
+  source "${LIB}/run_silent.sh"
+  INSTALL_LOG="$(mktemp)"
+  run run_silent "failing step" false
+  [ "$status" -eq 1 ]
+  [[ "${output}" == *"Command failed (failing step)"* ]]
+  run run_silent "ok step" true
+  [ "$status" -eq 0 ]
+  rm -f "${INSTALL_LOG}"
+}
 
 # ── project.conf and script loading (regressions: BASH_SOURCE pipe crash) ─────
 @test "project.conf defines every variable the installer needs" {
@@ -367,4 +381,67 @@ FAKE
   [[ "${output}" != *"v1."* ]]
   git() { printf 'refs/tags/v1.0.0\nrefs/tags/v1.2.0\nrefs/tags/v1.10.0\n'; }
   [ "$(latest_remote_tag)" = "v1.10.0" ]
+}
+
+@test "install_clone_source populates a NON-EMPTY INSTALL_DIR and keeps logs/ + data/" {
+  # Regression: "git clone <url> ${INSTALL_DIR}" always failed with
+  # "fatal: destination path … already exists and is not an empty directory"
+  # because logs/ and data/ live inside INSTALL_DIR before the clone. The fix
+  # is git init + fetch + checkout; clean must never delete data/ or logs/.
+  INSTALL_LOG="$(mktemp)"
+  R="$(mktemp -d)"
+  git init -q --bare "${R}/remote.git"
+  W="${R}/work"
+  git init -q -b main "${W}"
+  ( cd "${W}" \
+    && printf '{"name":"x","version":"9.9.9"}' > package.json \
+    && git add package.json \
+    && git -c user.email=t@t -c user.name=t commit -qm t \
+    && git tag v9.9.9 \
+    && git push -q "${R}/remote.git" main --tags )
+  INSTALL_DIR="$(mktemp -d)"
+  mkdir "${INSTALL_DIR}/logs" "${INSTALL_DIR}/data"
+  echo old > "${INSTALL_DIR}/logs/install.log"
+  echo keep > "${INSTALL_DIR}/data/keep.txt"
+  REPO_URL="${R}/remote.git"
+  CLONE_RETRY_PAUSE=0
+  run install_clone_source "v9.9.9"
+  [ "$status" -eq 0 ]
+  [ -f "${INSTALL_DIR}/package.json" ]
+  [ -d "${INSTALL_DIR}/.git" ]                       # kept for later updates
+  [ "$(cat "${INSTALL_DIR}/logs/install.log")" = "old" ]  # log untouched
+  [ -f "${INSTALL_DIR}/data/keep.txt" ]              # data untouched
+  rm -rf "${R}" "${INSTALL_DIR}" "${INSTALL_LOG}"
+}
+
+@test "install_clone_source retries a failing fetch 3 times, then fails with the reason" {
+  INSTALL_LOG="$(mktemp)"
+  INSTALL_DIR="$(mktemp -d)"
+  REPO_URL="https://git.invalid.example/owner/repo"
+  CLONE_RETRY_PAUSE=0
+  # run() executes in a subshell, so the stub records fetch calls in a file.
+  CALLS="$(mktemp)"
+  git() {
+    local a
+    for a in "$@"; do
+      if [ "${a}" = "fetch" ]; then
+        echo fetch >> "${CALLS}"
+        if [ "$(wc -l < "${CALLS}")" -gt "${GIT_FETCH_FAIL_TIMES}" ]; then return 0; fi
+        echo "fatal: simulated network failure" >&2
+        return 1
+      fi
+    done
+    return 0
+  }
+  GIT_FETCH_FAIL_TIMES=2   # two failures, third fetch succeeds
+  run install_clone_source "v1.2.3"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c fetch "${CALLS}")" -eq 3 ]
+  : > "${CALLS}"
+  GIT_FETCH_FAIL_TIMES=99  # fetch never succeeds
+  run install_clone_source "v1.2.3"
+  [ "$status" -ne 0 ]
+  [ "$(grep -c fetch "${CALLS}")" -eq 3 ]
+  [[ "${output}" == *"after 3 attempts"* ]]
+  rm -rf "${INSTALL_DIR}" "${CALLS}" "${INSTALL_LOG}"
 }
