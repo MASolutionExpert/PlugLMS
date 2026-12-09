@@ -32,7 +32,7 @@ function requireSecret(name: 'JWT_ACCESS_SECRET' | 'JWT_REFRESH_SECRET'): string
 
   if (!value) {
     throw new JwtSecretConfigError(
-      `${name} is not configured. Set ${name} to a random string of at least ${MIN_SECRET_LENGTH} characters (deploy/install.sh generates one).`,
+      `${name} is not configured. Set ${name} to a random string of at least ${MIN_SECRET_LENGTH} characters (scripts/install.sh generates one).`,
     );
   }
   if (value.includes('CHANGE_ME')) {

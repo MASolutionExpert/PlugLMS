@@ -16,8 +16,8 @@
 #  The host-side URL (DATABASE_URL) points to 127.0.0.1 and is used by the
 #  tools that run outside Docker.
 #
-#  The production stack lives in deploy/compose.yml and is installed by
-#  deploy/install.sh.
+#  The server deployment is installed by scripts/install.sh (systemd + nginx,
+#  no Docker); this compose file is the development stack.
 # ─────────────────────────────────────────────────────────────────────────────
 
 name: pluglms
@@ -76,8 +76,7 @@ services:
 
   app:
     # Single-container deploy: the Next.js app serves both the UI and the API.
-    # Docker only accepts lowercase repository paths; deploy/install.sh
-    # normalizes GHCR_OWNER in .env before the stack is started.
+    # Docker only accepts lowercase repository paths; GHCR_OWNER must be lowercase.
     image: ghcr.io/${GHCR_OWNER:-masolutionexpert}/pluglms:${IMAGE_TAG:-latest}
     build:
       context: .

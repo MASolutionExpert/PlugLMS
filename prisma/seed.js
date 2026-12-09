@@ -109,7 +109,7 @@ async function createSuperAdmin() {
   if (credential.source === 'SUPER_ADMIN_PASSWORD') {
     console.warn(
       '[seed] SUPER_ADMIN_PASSWORD is still stored in plain text; rotate it with ' +
-        '`deploy/install.sh --rotate-admin-password` and remove the plain value.',
+        '`node scripts/rotate-super-admin-password.js --apply` and remove the plain value.',
     );
   }
 
@@ -127,7 +127,7 @@ async function createSuperAdmin() {
     // log in, so the seed fails instead of writing a broken row.
     throw new Error(
       'No super-admin password is configured. Set SUPER_ADMIN_PASSWORD_ENCRYPTED in .env ' +
-        '(deploy/install.sh writes it) and run the seed again.',
+        '(scripts/install.sh writes it) and run the seed again.',
     );
   }
 

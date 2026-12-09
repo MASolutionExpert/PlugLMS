@@ -1,0 +1,224 @@
+# Unit tests for the pure functions of the PlugLMS host installer.
+# Run: bats tests/bats
+
+setup() {
+  LIB="${BATS_TEST_DIRNAME}/../../scripts/lib"
+  # shellcheck source=scripts/lib/log.sh
+  source "${LIB}/log.sh"
+  # shellcheck source=scripts/lib/run_silent.sh
+  source "${LIB}/run_silent.sh"
+  # shellcheck source=scripts/lib/validation.sh
+  source "${LIB}/validation.sh"
+  # shellcheck source=scripts/lib/env.sh
+  source "${LIB}/env.sh"
+  # shellcheck source=scripts/lib/secrets.sh
+  source "${LIB}/secrets.sh"
+  # shellcheck source=scripts/lib/nginx.sh
+  source "${LIB}/nginx.sh"
+  # shellcheck source=scripts/lib/systemd.sh
+  source "${LIB}/systemd.sh"
+  # shellcheck source=scripts/lib/db.sh
+  source "${LIB}/db.sh"
+  # shellcheck source=scripts/lib/update.sh
+  source "${LIB}/update.sh"
+  TEST_ENV="$(mktemp)"
+  NGINX_MAX_BODY="25m"
+  HEALTH_PATH="/api/health"
+  APP_NAME="pluglms"
+  ENV_FILE="${TEST_ENV}"
+  BACKUP_KEEP=5
+}
+
+teardown() { rm -f "${TEST_ENV}"; }
+
+# ── Version handling ──────────────────────────────────────────────────────────
+@test "compare_versions: older < newer" {
+  [ "$(compare_versions 1.2.3 1.2.10)" = "-1" ]
+}
+@test "compare_versions: equal" {
+  [ "$(compare_versions 0.2.0-alpha.23 0.2.0-alpha.23)" = "0" ]
+}
+@test "compare_versions: newer > older" {
+  [ "$(compare_versions 1.2.10 1.2.3)" = "1" ]
+}
+@test "compare_versions: strips the v prefix" {
+  [ "$(compare_versions v1.2.3 1.2.3)" = "0" ]
+}
+@test "version_newer: true and false" {
+  version_newer 1.2.3 1.2.4
+  ! version_newer 1.2.4 1.2.3
+}
+@test "version_strip_v" {
+  [ "$(version_strip_v v1.2.3)" = "1.2.3" ]
+}
+
+# ── Input validation ──────────────────────────────────────────────────────────
+@test "is_domain accepts a normal domain" {
+  is_domain "lms.example.com"
+}
+@test "is_domain rejects junk" {
+  ! is_domain "-bad.example.com"
+  ! is_domain "no dots"
+  ! is_domain ""
+}
+@test "is_domain_list accepts comma-separated domains" {
+  is_domain_list "a.example.com, b.example.com"
+  ! is_domain_list "a.example.com, bad_domain"
+}
+@test "is_port accepts 1-65535 only" {
+  is_port 8080
+  ! is_port 0
+  ! is_port 65536
+  ! is_port abc
+}
+@test "is_ip accepts dotted quads only" {
+  is_ip 192.168.1.10
+  ! is_ip 256.1.1.1
+  ! is_ip 1.2.3
+}
+@test "is_identifier: lowercase pg names" {
+  is_identifier pluglms
+  is_identifier _db2
+  ! is_identifier 2bad
+  ! is_identifier "Bad-Name"
+}
+@test "is_db_password: length and charset" {
+  is_db_password "Str0ng-Pass.1"
+  ! is_db_password "short"
+  ! is_db_password "has space inside!"
+}
+@test "is_tls_mode whitelist" {
+  is_tls_mode letsencrypt
+  is_tls_mode own
+  is_tls_mode selfsigned
+  is_tls_mode http
+  ! is_tls_mode acme
+}
+@test "is_version accepts semver and prerelease" {
+  is_version 1.2.3
+  is_version v0.2.0-alpha.23
+  ! is_version 1.2
+}
+@test "is_hex_len" {
+  is_hex_len "0123abcd" 8
+  ! is_hex_len "xyz" 3
+  ! is_hex_len "abc" 8
+}
+
+# ── .env read/write ───────────────────────────────────────────────────────────
+@test "env_set then env_get round-trips" {
+  run env_set FOO "bar baz"
+  [ "$(env_get FOO "${TEST_ENV}")" = "bar baz" ]
+}
+@test "env_set escapes single quotes safely" {
+  run env_set ODD "it's a 'test'"
+  [ "$(env_get ODD "${TEST_ENV}")" = "it's a 'test'" ]
+}
+@test "env_set is idempotent (no duplicate keys)" {
+  env_set K one "${TEST_ENV}"
+  env_set K two "${TEST_ENV}"
+  [ "$(grep -c '^K=' "${TEST_ENV}")" -eq 1 ]
+  [ "$(env_get K "${TEST_ENV}")" = "two" ]
+}
+@test "env_set refuses empty values" {
+  run env_set EMPTY ""
+  [ "$status" -ne 0 ]
+  ! grep -q '^EMPTY=' "${TEST_ENV}"
+}
+@test "env file is written with mode 0600" {
+  env_set SEC topsecret "${TEST_ENV}"
+  [ "$(stat -c '%a' "${TEST_ENV}")" = "600" ]
+}
+@test "env_has detects presence" {
+  env_set PRESENT yes "${TEST_ENV}"
+  env_has PRESENT "${TEST_ENV}"
+  ! env_has ABSENT "${TEST_ENV}"
+}
+
+# ── Secrets ───────────────────────────────────────────────────────────────────
+@test "gen_secret hex32: 64 hex chars" {
+  v="$(gen_secret hex32)"
+  [ "${#v}" -eq 64 ]
+  is_hex "${v}"
+}
+@test "gen_secret hex16: 32 hex chars" {
+  v="$(gen_secret hex16)"
+  [ "${#v}" -eq 32 ]
+  is_hex "${v}"
+}
+@test "gen_secret b64url24: 32 url-safe chars" {
+  v="$(gen_secret b64url24)"
+  [ "${#v}" -eq 32 ]
+  printf '%s' "${v}" | grep -qE '^[A-Za-z0-9_-]{32}$'
+}
+@test "gen_secret is random" {
+  [ "$(gen_secret hex16)" != "$(gen_secret hex16)" ]
+}
+@test "validate_secret_value rejects a wrong format" {
+  run validate_secret_value JWT_ACCESS_SECRET hex32 "tooshort"
+  [ "$status" -ne 0 ]
+}
+@test "validate_secret_value accepts a correct format" {
+  validate_secret_value OTP_PEPPER hex16 "$(gen_secret hex16)"
+}
+@test "urlencode escapes special characters" {
+  [ "$(urlencode "p@ss w/rd+1")" = "p%40ss+w%2Frd%2B1" ]
+}
+
+# ── DATABASE_URL + SQL escaping ───────────────────────────────────────────────
+@test "build_database_url percent-encodes the password" {
+  url="$(build_database_url 127.0.0.1 5432 pluglms pluglms 'p@ss w rd')"
+  [ "${url}" = "postgresql://pluglms:p%40ss+w+rd@127.0.0.1:5432/pluglms?schema=public" ]
+}
+@test "sql_quote_lit doubles single quotes" {
+  [ "$(sql_quote_lit "o'brien")" = "'o''brien'" ]
+}
+@test "sql_quote_ident doubles double quotes" {
+  [ "$(sql_quote_ident 'we"ird')" = '"we""ird"' ]
+}
+
+# ── nginx rendering ───────────────────────────────────────────────────────────
+@test "render_nginx_site: plain HTTP proxies to the app port" {
+  out="$(render_nginx_site 8080 lms.example.com)"
+  printf '%s\n' "${out}" | grep -q 'listen 80;'
+  printf '%s\n' "${out}" | grep -q 'proxy_pass http://127.0.0.1:8080;'
+  printf '%s\n' "${out}" | grep -q 'server_name lms.example.com;'
+  printf '%s\n' "${out}" | grep -q 'client_max_body_size 25m;'
+  ! printf '%s\n' "${out}" | grep -q 'ssl_certificate'
+}
+@test "render_nginx_site: TLS variant listens on 443 and redirects 80" {
+  out="$(render_nginx_site 8080 lms.example.com /etc/ssl/a.crt /etc/ssl/a.key)"
+  printf '%s\n' "${out}" | grep -q 'listen 443 ssl;'
+  printf '%s\n' "${out}" | grep -q 'ssl_certificate /etc/ssl/a.crt;'
+  printf '%s\n' "${out}" | grep -q 'return 301 https://'
+  printf '%s\n' "${out}" | grep -q 'ssl_protocols TLSv1.2 TLSv1.3;'
+}
+
+# ── systemd unit rendering ────────────────────────────────────────────────────
+@test "render_pluglms_unit: user, workdir, env file, hardening" {
+  out="$(render_pluglms_unit pluglms /opt/pluglms "/usr/bin/node next start" "PlugLMS")"
+  printf '%s\n' "${out}" | grep -q '^User=pluglms$'
+  printf '%s\n' "${out}" | grep -q '^WorkingDirectory=/opt/pluglms$'
+  printf '%s\n' "${out}" | grep -q "^EnvironmentFile=${TEST_ENV}$"
+  printf '%s\n' "${out}" | grep -q '^ExecStart=/usr/bin/node next start$'
+  printf '%s\n' "${out}" | grep -q '^Restart=on-failure$'
+  printf '%s\n' "${out}" | grep -q '^NoNewPrivileges=true$'
+  printf '%s\n' "${out}" | grep -q '^ProtectSystem=full$'
+}
+
+# ── update helpers ────────────────────────────────────────────────────────────
+@test "installed_version reads package.json" {
+  T="$(mktemp -d)"
+  printf '{"name":"x","version":"0.2.0-alpha.23"}' > "${T}/package.json"
+  [ "$(installed_version "${T}")" = "0.2.0-alpha.23" ]
+  rm -rf "${T}"
+}
+@test "mask_text hides registered secrets" {
+  mask_register "s3cr3t-value"
+  out="$(mask_text "url?s=s3cr3t-value end")"
+  [ "${out}" = "url?s=**** end" ]
+}
+@test "mask_register ignores empty values" {
+  mask_register ""
+  [ "$(mask_text "plain")" = "plain" ]
+}

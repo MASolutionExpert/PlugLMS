@@ -43,11 +43,10 @@ jobs:
       - name: Unit tests
         run: npm test
 
-  # The installer paths and the tools image are exercised against a temporary
-  # PostgreSQL: the image is built exactly as the release workflow builds it,
-  # then the migrations and the seed run inside the container.
-  installer-and-tools-image:
-    name: Installer harness + tools image (migrate + seed)
+  # The tools image is built exactly as the release workflow builds it, then the
+  # migrations and the seed run against a temporary PostgreSQL.
+  tools-image:
+    name: Tools image (migrate + seed)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -75,12 +74,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      # The installer paths are exercised with the mock-Docker harness: no
-      # Docker daemon and no PostgreSQL server are needed on the runner. The
-      # harness runs with the sandbox .env as its only source of truth, so the
-      # throwaway values of this job cannot leak into a scenario.
-      - name: Installer harness (mock Docker)
-        run: bash deploy/tests/run-installer-tests.sh
       - name: Build the tools image
         run: docker build --target tools --tag pluglms-tools:ci .
       # The one-shot job of docker-compose.yml: migrations first, then the seed.
@@ -132,3 +125,22 @@ jobs:
             })
             .finally(() => prisma.$disconnect());
           '
+
+  # Quality gates of the host installer: static analysis (shellcheck) and unit
+  # tests for its pure functions (bats).
+  installer-quality:
+    name: Installer quality (shellcheck + bats)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck and bats
+        run: sudo apt-get update && sudo apt-get install -y shellcheck bats
+      - name: shellcheck
+        run: |
+          shellcheck -x scripts/install.sh scripts/lib/*.sh
+          for f in scripts/hooks/*.sh; do
+            [ -e "$f" ] || continue
+            shellcheck "$f"
+          done
+      - name: bats (pure-function unit tests)
+        run: bats tests/bats

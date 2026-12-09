@@ -60,7 +60,7 @@ export function assertAppOriginConfigured(): void {
   const origin = configuredOrigin();
   if (!origin) {
     throw new AppOriginConfigError(
-      'APP_ORIGIN is not configured. Set APP_ORIGIN to the public base URL of the deployment (deploy/install.sh asks for it).',
+      'APP_ORIGIN is not configured. Set APP_ORIGIN to the public base URL of the deployment (scripts/install.sh asks for it).',
     );
   }
 }

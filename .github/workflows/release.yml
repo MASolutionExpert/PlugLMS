@@ -84,33 +84,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # The PostgreSQL image is mirrored into GHCR as well. The installer pulls
-      # the database from GHCR, so a server that cannot reach Docker Hub can
-      # still install PlugLMS.
-      #
-      # The mirror is a wrapper around the official image: the wrapper carries
-      # the `org.opencontainers.image.source` label of this repository, so the
-      # package is linked to the repository and the GitHub token of this
-      # workflow is allowed to push it. A plain `imagetools create` copies the
-      # upstream manifest without that label and is refused with
-      # `403 write_package`.
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Mirror the PostgreSQL image to GHCR
-        env:
-          OWNER_LC: ${{ steps.norm.outputs.owner_lc }}
-        run: |
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --file deploy/postgres-mirror.Dockerfile \
-            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
-            --label "org.opencontainers.image.revision=${{ github.sha }}" \
-            --label "org.opencontainers.image.title=PlugLMS PostgreSQL mirror" \
-            --tag "ghcr.io/${OWNER_LC}/pluglms-postgres:16-alpine" \
-            --push \
-            .
-
       # Fail loudly if a tag is not retrievable; a silently-broken image must
       # never reach an operator's server.
       - name: Verify the pushed tags are pullable
@@ -118,7 +91,7 @@ jobs:
           OWNER_LC: ${{ steps.norm.outputs.owner_lc }}
           VER_LC: ${{ steps.norm.outputs.ver }}
         run: |
-          for image in "pluglms:${VER_LC}" "pluglms-tools:${VER_LC}" "pluglms-postgres:16-alpine"; do
+          for image in "pluglms:${VER_LC}" "pluglms-tools:${VER_LC}"; do
             for i in 1 2 3; do
               if docker buildx imagetools inspect "ghcr.io/${OWNER_LC}/${image}" > /dev/null; then
                 echo "Verified ghcr.io/${OWNER_LC}/${image} is pullable."

@@ -59,7 +59,7 @@ export function requireOtpPepper(env: Record<string, string | undefined> = proce
   if (!value) {
     throw new OtpPepperConfigError(
       'OTP_PEPPER is not configured. Set OTP_PEPPER to a random string of at least ' +
-        `${MIN_PEPPER_LENGTH} characters (deploy/install.sh generates one).`,
+        `${MIN_PEPPER_LENGTH} characters (scripts/install.sh generates one).`,
     );
   }
   if (value.includes('CHANGE_ME')) {
