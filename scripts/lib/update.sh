@@ -10,8 +10,18 @@ installed_version() {
 }
 
 latest_remote_tag() {
-  # latest_remote_tag → newest tag on origin, e.g. v0.2.0-alpha.23.
-  git ls-remote --tags --refs origin 2>/dev/null | awk -F'/' '{print $NF}' | sort -V | tail -1
+  # latest_remote_tag → newest tag on the remote repo, e.g. v0.2.0-alpha.23.
+  # Reads the repo URL, not "origin": at install time no git repo exists yet
+  # (regression: "git ls-remote origin" failed with exit 128 outside a repo).
+  # Never fails: prints empty on error so the caller can die with one clear
+  # message instead of the ERR trap firing inside a command substitution.
+  local out rc=0
+  out="$(git ls-remote --tags --refs "${REPO_URL}" 2>/dev/null)" || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    warn "git ls-remote failed (exit ${rc}) — cannot read tags from ${REPO_URL}."
+    return 0
+  fi
+  printf '%s\n' "${out}" | awk -F'/' '{print $NF}' | sort -V | tail -1
 }
 
 version_newer() {

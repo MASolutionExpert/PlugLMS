@@ -354,3 +354,17 @@ FAKE
   port_free() { return 1; }            # nothing free in range
   [ "$(first_free_port 46000)" = "46000" ]
 }
+
+@test "latest_remote_tag reads REPO_URL, not 'origin' (no repo yet), and never crashes" {
+  # Regression: at install time INSTALL_DIR is not a git repo, so
+  # "git ls-remote origin" failed with exit 128 and killed the install.
+  source "${LIB}/update.sh"
+  REPO_URL="https://git.invalid.example/owner/repo"
+  git() { echo "fatal: whatever" >&2; return 128; }
+  run latest_remote_tag
+  [ "$status" -eq 0 ]
+  [[ "${output}" == *"git ls-remote failed"* ]]
+  [[ "${output}" != *"v1."* ]]
+  git() { printf 'refs/tags/v1.0.0\nrefs/tags/v1.2.0\nrefs/tags/v1.10.0\n'; }
+  [ "$(latest_remote_tag)" = "v1.10.0" ]
+}
