@@ -222,3 +222,41 @@ teardown() { rm -f "${TEST_ENV}"; }
   mask_register ""
   [ "$(mask_text "plain")" = "plain" ]
 }
+
+# ── project.conf and script loading (regressions: BASH_SOURCE pipe crash) ─────
+@test "project.conf defines every variable the installer needs" {
+  PROJECT_CONF="${BATS_TEST_DIRNAME}/../../scripts/project.conf"
+  [ -f "${PROJECT_CONF}" ]
+  run bash -c "set -u; source '${PROJECT_CONF}'
+    for v in APP_NAME APP_DISPLAY_NAME SERVICE_USER INSTALL_DIR ENV_FILE LOG_DIR DATA_DIR \
+             BACKUP_DIR BACKUP_KEEP GLOBAL_COMMAND CERT_DIR NGINX_SITE_NAME REPO_URL REPO_RAW_BASE \
+             ENV_TEMPLATE APP_PORT NODE_VERSION NODE_SOURCE_BASE PROCESSES BUILD_COMMANDS \
+             MIGRATE_COMMAND SEED_COMMAND SECRETS DB_HOST DB_PORT DB_NAME DB_USER \
+             HEALTH_PATH HEALTH_TIMEOUT NGINX_MAX_BODY; do
+      [ -n \"\${!v:-}\" ] || { echo \"missing: \$v\" >&2; exit 1; }
+    done"
+  [ "$status" -eq 0 ]
+}
+
+@test "piped run (curl … | bash) loads everything and stops at the root check" {
+  # Non-root only (like the CI runner): as root the dry-run install would continue.
+  SCRIPTS_DIR="$(cd "${BATS_TEST_DIRNAME}/../../scripts" && pwd)"
+  run env PLUGLMS_SCRIPTS_BASE="${SCRIPTS_DIR}" \
+    bash -c "cat '${SCRIPTS_DIR}/install.sh' | bash -s -- --dry-run"
+  [ "$status" -ne 0 ]
+  [[ "${output}" == *"Run as root"* ]]
+  [[ "${output}" != *"unbound variable"* ]]
+  [[ "${output}" != *"BASH_SOURCE"* ]]
+}
+
+@test "a standalone copy (like /usr/local/bin/pluglms-deploy) finds the installed tree" {
+  SCRIPTS_DIR="$(cd "${BATS_TEST_DIRNAME}/../../scripts" && pwd)"
+  T="$(mktemp -d)"
+  cp "${SCRIPTS_DIR}/install.sh" "${T}/pluglms-deploy"
+  run env PLUGLMS_INSTALL_DIR="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)" \
+    bash "${T}/pluglms-deploy" --dry-run
+  rm -rf "${T}"
+  [ "$status" -ne 0 ]
+  [[ "${output}" == *"Run as root"* ]]
+  [[ "${output}" != *"unbound variable"* ]]
+}

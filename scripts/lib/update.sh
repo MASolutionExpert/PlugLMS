@@ -70,9 +70,8 @@ update_rollback() {
     git -C "${INSTALL_DIR}" fetch origin main >/dev/null 2>&1 || true
     git -C "${INSTALL_DIR}" checkout -f "${prev_commit}" >/dev/null 2>&1 || true
     git -C "${INSTALL_DIR}" clean -fd >/dev/null 2>&1 || true
-    # Intentional word splitting: BUILD_COMMANDS holds several words.
-  # shellcheck disable=SC2086
-  ( cd "${INSTALL_DIR}" && run_silent "rollback build" ${BUILD_COMMANDS} ) || true
+        # BUILD_COMMANDS may hold shell syntax (&&) and runs via bash -c.
+    ( cd "${INSTALL_DIR}" && run_silent "rollback build" bash -c "${BUILD_COMMANDS}" ) || true
   fi
   if update_has_migrations_run && [ -f "${BACKUP_PATH:-}/database.sql" ]; then
     warn "Migrations had started — restoring the database backup."
@@ -116,9 +115,8 @@ update_do() {
   if ! update_fetch_source "${tag}"; then update_rollback; return 1; fi
 
   : > "${INSTALL_DIR}/.pluglms-migrate-started"
-  # Intentional word splitting: BUILD_COMMANDS holds several words.
-  # shellcheck disable=SC2086
-  if ! ( cd "${INSTALL_DIR}" && run_silent "install deps" ${BUILD_COMMANDS} ); then
+  # BUILD_COMMANDS may hold shell syntax (&&) and runs via bash -c.
+  if ! ( cd "${INSTALL_DIR}" && run_silent "install deps + build" bash -c "${BUILD_COMMANDS}" ); then
     update_rollback; return 1
   fi
   rm -f "${INSTALL_DIR}/.pluglms-migrate-started"

@@ -19,11 +19,20 @@ umask 027
 
 SCRIPT_VERSION="1.0.0"
 
+# Used before project.conf exists (piped mode: curl … | bash). Keep in sync
+# with REPO_RAW_BASE in scripts/project.conf.
+BOOTSTRAP_RAW_BASE="https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main"
+
+# Pre-config default, only to locate an already installed scripts tree before
+# project.conf is loaded; project.conf stays the authority afterwards.
+INSTALL_DIR="${PLUGLMS_INSTALL_DIR:-/opt/pluglms}"
+
 # ── Self path (works when piped, from a checkout, or via /usr/local/bin) ──────
+# When piped, BASH_SOURCE is unset — SELF_PATH stays empty and the scripts
+# tree is fetched below.
+SELF_PATH=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
   SELF_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-else
-  SELF_PATH=""
 fi
 
 usage() {
@@ -64,45 +73,82 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# ── Locate the scripts tree (project.conf + lib/) ────────────────────────────
+# 1) PLUGLMS_SCRIPTS_BASE (test / air-gapped override), 2) next to this file
+# (a checkout), 3) the installed app (a standalone copy in /usr/local/bin),
+# 4) piped (curl … | bash): a one-time download.
+if [ -n "${PLUGLMS_SCRIPTS_BASE:-}" ] && [ -d "${PLUGLMS_SCRIPTS_BASE}/lib" ]; then
+  SCRIPT_BASE="${PLUGLMS_SCRIPTS_BASE}"
+elif [ -n "${SELF_PATH}" ] && [ -d "$(dirname "${SELF_PATH}")/lib" ]; then
+  SCRIPT_BASE="$(dirname "${SELF_PATH}")"
+elif [ -d "${INSTALL_DIR}/scripts/lib" ]; then
+  SCRIPT_BASE="${INSTALL_DIR}/scripts"
+else
+  SCRIPT_BASE="$(mktemp -d "${TMPDIR:-/tmp}/pluglms-deploy.XXXXXX")"
+  trap 'rm -rf "${SCRIPT_BASE}"' EXIT
+  bootstrap_fetch() {
+    # bootstrap_fetch <relative-path> — runs before the libs are loaded, so
+    # only plain curl/wget here (fetch_url does not exist yet).
+    local rel="$1" dest="${SCRIPT_BASE}/$1"
+    mkdir -p "$(dirname "${dest}")"
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "${dest}" "${BOOTSTRAP_RAW_BASE}/${rel}"
+    else
+      wget -q -T 15 -t 3 -O "${dest}" "${BOOTSTRAP_RAW_BASE}/${rel}"
+    fi \
+      || { rm -rf "${SCRIPT_BASE}"; printf '[x] Cannot download %s from %s.\n' "${rel}" "${BOOTSTRAP_RAW_BASE}" >&2; exit 1; }
+  }
+  printf '[+] Piped run: fetching the installer modules…\n'
+  bootstrap_fetch "project.conf"
+  for mod in log run_silent prompts validation packages runtime secrets env \
+             db env_setup nginx tls systemd health update; do
+    bootstrap_fetch "lib/${mod}.sh"
+  done
+fi
+
 # ── Libraries ─────────────────────────────────────────────────────────────────
-LIB_DIR="$(dirname "${SELF_PATH:-${BASH_SOURCE[0]}}")/lib"
+# shellcheck source=scripts/project.conf
+source "${SCRIPT_BASE}/project.conf"
 # shellcheck source=scripts/lib/log.sh
-source "${LIB_DIR}/log.sh"
+source "${SCRIPT_BASE}/lib/log.sh"
 # shellcheck source=scripts/lib/run_silent.sh
-source "${LIB_DIR}/run_silent.sh"
+source "${SCRIPT_BASE}/lib/run_silent.sh"
 # shellcheck source=scripts/lib/prompts.sh
-source "${LIB_DIR}/prompts.sh"
+source "${SCRIPT_BASE}/lib/prompts.sh"
 # shellcheck source=scripts/lib/validation.sh
-source "${LIB_DIR}/validation.sh"
+source "${SCRIPT_BASE}/lib/validation.sh"
 # shellcheck source=scripts/lib/packages.sh
-source "${LIB_DIR}/packages.sh"
+source "${SCRIPT_BASE}/lib/packages.sh"
 # shellcheck source=scripts/lib/runtime.sh
-source "${LIB_DIR}/runtime.sh"
+source "${SCRIPT_BASE}/lib/runtime.sh"
 # shellcheck source=scripts/lib/secrets.sh
-source "${LIB_DIR}/secrets.sh"
+source "${SCRIPT_BASE}/lib/secrets.sh"
 # shellcheck source=scripts/lib/env.sh
-source "${LIB_DIR}/env.sh"
+source "${SCRIPT_BASE}/lib/env.sh"
 # shellcheck source=scripts/lib/db.sh
-source "${LIB_DIR}/db.sh"
+source "${SCRIPT_BASE}/lib/db.sh"
 # shellcheck source=scripts/lib/env_setup.sh
-source "${LIB_DIR}/env_setup.sh"
+source "${SCRIPT_BASE}/lib/env_setup.sh"
 # shellcheck source=scripts/lib/nginx.sh
-source "${LIB_DIR}/nginx.sh"
+source "${SCRIPT_BASE}/lib/nginx.sh"
 # shellcheck source=scripts/lib/tls.sh
-source "${LIB_DIR}/tls.sh"
+source "${SCRIPT_BASE}/lib/tls.sh"
 # shellcheck source=scripts/lib/systemd.sh
-source "${LIB_DIR}/systemd.sh"
+source "${SCRIPT_BASE}/lib/systemd.sh"
 # shellcheck source=scripts/lib/health.sh
-source "${LIB_DIR}/health.sh"
+source "${SCRIPT_BASE}/lib/health.sh"
 # shellcheck source=scripts/lib/update.sh
-source "${LIB_DIR}/update.sh"
+source "${SCRIPT_BASE}/lib/update.sh"
 
 # ── Crash trap: one clear line + log pointer instead of a raw stack ──────────
 on_error() {
+  # Defaults keep the trap safe before log.sh has loaded (piped bootstrap).
   local rc=$? line=$1 cmd=$2
-  printf '%b[x]%b Failed at line %s: %s (exit %s)\n' "${C_RED}" "${C_RESET}" "${line}" "${cmd}" "${rc}" >&2
-  log_file "FAILED line ${line}: ${cmd} (exit ${rc})"
-  if [ -f "${INSTALL_LOG}" ]; then printf '    Log: %s\n' "${INSTALL_LOG}" >&2; fi
+  printf '%b[x]%b Failed at line %s: %s (exit %s)\n' "${C_RED:-}" "${C_RESET:-}" "${line}" "${cmd}" "${rc}" >&2
+  if [ -n "${INSTALL_LOG:-}" ]; then
+    log_file "FAILED line ${line}: ${cmd} (exit ${rc})"
+    [ -f "${INSTALL_LOG}" ] && printf '    Log: %s\n' "${INSTALL_LOG}" >&2
+  fi
   exit "${rc}"
 }
 trap 'on_error ${LINENO} "${BASH_COMMAND}"' ERR
@@ -321,9 +367,8 @@ install_now() {
   fi
   [ -n "${RESTORE_FILE}" ] && db_restore "${RESTORE_FILE}"
   step "Build"
-  # Intentional word splitting: BUILD_COMMANDS holds several words.
-  # shellcheck disable=SC2086
-  ( cd "${INSTALL_DIR}" && run_silent "install deps + build" ${BUILD_COMMANDS} ) \
+  # BUILD_COMMANDS may hold shell syntax (&&) and runs via bash -c (project.conf).
+  ( cd "${INSTALL_DIR}" && run_silent "install deps + build" bash -c "${BUILD_COMMANDS}" ) \
     || die "Install/build failed. On a 1GB server this is usually memory — add swap and re-run."
   run_hooks post_build
   step "Secrets"
@@ -511,6 +556,6 @@ main() {
   fi
 }
 
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
   main "$@"
 fi
