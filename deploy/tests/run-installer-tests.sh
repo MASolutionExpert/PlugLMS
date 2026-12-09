@@ -1,308 +1,318 @@
 #!/usr/bin/env bash
-# Test harness of deploy/install.sh — mock Docker, curl and apt.
+# Test harness for deploy/install.sh (installer v3).
 #
-# The installer is sourced inside a sandbox: no Docker daemon, no network and
-# no root are needed. Every case runs the real installer code against the
-# mocks in deploy/tests/mockbin.
+# It runs the installer against mock binaries (deploy/tests/mockbin): a Docker
+# CLI that never touches a daemon, a curl that answers the health check, and an
+# id that reports root. Each case copies the installer into a sandbox and runs
+# it as a real process, then asserts on the exit code, the output and the files
+# the installer wrote.
+#
+# What v3 must prove:
+#   * explicit subcommands, no interactive menu, usage on no arguments (exit 2)
+#   * the installer never calls apt, systemctl or service (no package installs)
+#   * every pull is GHCR-only; Docker Hub is never contacted
+#   * the Docker Root Dir read-only condition fails before anything is changed
+#   * the generated .env is 0600 and the super-admin password is stored only
+#     encrypted (the harness decrypts it and compares it to the printed value)
+#   * update/backup/restore/status/doctor/uninstall work through Compose v2
+#
+# Usage: bash deploy/tests/run-installer-tests.sh
 set -uo pipefail
 
-HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${HARNESS_DIR}/../.." && pwd)"
-MOCKBIN="${HARNESS_DIR}/mockbin"
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "${HERE}/../.." && pwd)"
+MOCKBIN="${HERE}/mockbin"
 
-PASS=0
-FAIL=0
-CURRENT_CASE=""
+PASS_COUNT=0
+FAIL_COUNT=0
 
-pass() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
-fail() {
-  FAIL=$((FAIL + 1))
-  printf '  FAIL %s\n' "$1"
-  if [[ -n "${2:-}" ]]; then printf '       %s\n' "$2"; fi
-}
-
-check() { # check <description> <actual> <expected>
-  if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$3], got [$2]"; fi
-}
-
-check_contains() { # check_contains <description> <haystack> <needle>
-  if [[ "$2" == *"$3"* ]]; then pass "$1"; else fail "$1" "missing [$3]"; fi
-}
-
-check_not_contains() {
-  if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1" "unexpected [$3]"; fi
-}
-
-new_sandbox() { # new_sandbox <name> -> sets SANDBOX
-  SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/pluglms-installer-${1:-case}.XXXXXX")"
-  export SANDBOX
-  mkdir -p "${SANDBOX}/deploy/tests" "${SANDBOX}/prisma" "${SANDBOX}/state" "${SANDBOX}/bin" "${SANDBOX}/tmp"
+# ------------------------------------------------------------- sandboxing --
+new_sandbox() {
+  SANDBOX="$(mktemp -d /tmp/pluglms-installer-test.XXXXXX)"
+  mkdir -p "${SANDBOX}/deploy" "${SANDBOX}/prisma" "${SANDBOX}/docker-root" "${SANDBOX}/bin"
   cp "${REPO_ROOT}/deploy/install.sh" "${SANDBOX}/deploy/install.sh"
   cp "${REPO_ROOT}/deploy/compose.yml" "${SANDBOX}/deploy/compose.yml"
-  cp "${REPO_ROOT}/deploy/tests/encrypt-password.js" "${SANDBOX}/deploy/tests/encrypt-password.js"
+  cp "${HERE}/encrypt-password.js" "${SANDBOX}/deploy/tests-encrypt-password.js"
+  mkdir -p "${SANDBOX}/deploy/tests"
+  mv "${SANDBOX}/deploy/tests-encrypt-password.js" "${SANDBOX}/deploy/tests/encrypt-password.js"
   cp "${REPO_ROOT}/prisma/admin-credentials.js" "${SANDBOX}/prisma/admin-credentials.js"
-  export PLUGLMS_HOME="${SANDBOX}/state"
-  export MOCK_REPO_ROOT="${SANDBOX}"
+  for tool in docker curl id; do
+    ln -s "${MOCKBIN}/${tool}" "${SANDBOX}/bin/${tool}"
+  done
+  : > "${SANDBOX}/mock.log"
   export MOCK_LOG="${SANDBOX}/mock.log"
-  export PATH="${MOCKBIN}:${PATH}"
+  export MOCK_DOCKER_ROOT_DIR="${SANDBOX}/docker-root"
+  export MOCK_REPO_ROOT="${SANDBOX}"
+  export MOCK_HEALTH_OK=1
   export PLUGLMS_HEALTH_ATTEMPTS=2
   export PLUGLMS_HEALTH_INTERVAL=0
-  export PLUGLMS_DB_WAIT_ATTEMPTS=2
-  export PLUGLMS_DB_WAIT_INTERVAL=0
-  export PLUGLMS_APT_KEYRING_DIR="${SANDBOX}/apt/keyrings"
-  export PLUGLMS_APT_SOURCES_DIR="${SANDBOX}/apt/sources.list.d"
-  export PLUGLMS_ASSUME_YES=1
-  export MOCK_HEALTH_OK=1
+  export PLUGLMS_ENV_FILE="${SANDBOX}/deploy/.env"
+  export PLUGLMS_COMPOSE_FILE="${SANDBOX}/deploy/compose.yml"
+  export PLUGLMS_STATE_DIR="${SANDBOX}/deploy/state"
+  export PATH="${SANDBOX}/bin:${PATH}"
+}
+
+# Runs the installer as a real command in the sandbox.
+run_installer() {
+  OUT="$(bash "${SANDBOX}/deploy/install.sh" "$@" 2>&1)"; RC=$?
+}
+
+# Sources the installer to call internal functions directly (GHCR guard).
+source_installer() {
+  ( export PATH="${SANDBOX}/bin:${PATH}"
+    source "${SANDBOX}/deploy/install.sh"
+    pull_image "$1" ) 2>&1
+}
+
+# ------------------------------------------------------------- assertions --
+fail() {
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+  printf 'FAIL %s\n' "$1"
+  if [ -n "${2:-}" ]; then printf '  %s\n' "$2"; fi
+}
+
+pass() {
+  PASS_COUNT=$((PASS_COUNT + 1))
+  printf 'ok   %s\n' "$1"
+}
+
+expect_rc() {
+  [ "$RC" = "$1" ] && pass "$2" || fail "$2" "expected exit $1, got $RC"
+}
+
+expect_contains() {
+  case "$OUT" in *"$1"*) pass "$2" ;; *) fail "$2" "output does not contain: $1" ;; esac
+}
+
+expect_absent() {
+  case "$OUT" in *"$1"*) fail "$2" "output must not contain: $1" ;; *) pass "$2" ;; esac
+}
+
+log_contains() {
+  grep -q "$1" "${MOCK_LOG}" && pass "$2" || fail "$2" "mock log misses: $1"
+}
+
+log_absent() {
+  if grep -q "$1" "${MOCK_LOG}"; then fail "$2" "mock log must not contain: $1"; else pass "$2"; fi
+}
+
+file_contains() {
+  grep -q "$1" "$2" && pass "$3" || fail "$3" "$2 misses: $1"
+}
+
+# ------------------------------------------------------------------ cases --
+case_no_args_exits_2() {
+  run_installer
+  expect_rc 2 "no args exits 2"
+  expect_contains "PlugLMS installer v3" "no args prints usage"
+  expect_contains "Usage: sudo install.sh" "usage shows the command form"
+  expect_contains "install   [--tag TAG]" "usage lists install"
+}
+
+case_unknown_command_fails() {
+  run_installer upgrade
+  expect_rc 1 "unknown command exits 1"
+  expect_contains "Unknown command: upgrade" "unknown command reported"
+  expect_contains "Usage: sudo install.sh" "usage follows the error"
+}
+
+case_not_root_fails() {
+  MOCK_ID_UID=1000 run_installer install
+  expect_rc 1 "install without root exits 1"
+  expect_contains "Run as root" "not-root preflight message"
+}
+
+case_no_docker_fails_without_apt() {
+  mkdir -p "${SANDBOX}/bin-min"
+  ln -s "${MOCKBIN}/id" "${SANDBOX}/bin-min/id"
+  ln -s "${MOCKBIN}/curl" "${SANDBOX}/bin-min/curl"
+  OUT="$(PATH="${SANDBOX}/bin-min:/usr/bin:/bin" bash "${SANDBOX}/deploy/install.sh" install 2>&1)"; RC=$?
+  expect_rc 1 "missing Docker exits 1"
+  expect_contains "Docker Engine is not installed" "missing Docker message"
+  expect_contains "never installs packages itself" "no package manager promise"
+  expect_absent "apt-get install" "no apt suggestion in output"
+  grep -Eq 'apt-get|apt install|apt-cache' "${SANDBOX}/deploy/install.sh" \
+    && fail "installer source has no apt call" "apt invocation found in install.sh" \
+    || pass "installer source has no apt call"
+}
+
+case_daemon_unreachable_fails() {
+  MOCK_DOCKER_INFO_FAIL=1 run_installer install
+  expect_rc 1 "unreachable daemon exits 1"
+  expect_contains "not running or not reachable" "daemon preflight message"
+}
+
+case_compose_missing_fails() {
+  MOCK_COMPOSE_MISSING=1 run_installer install
+  expect_rc 1 "missing Compose v2 exits 1"
+  expect_contains "Docker Compose v2 is not available" "compose preflight message"
+}
+
+case_readonly_docker_root_fails() {
+  MOCK_DOCKER_ROOT_DIR="/proc/pluglms-no-write" run_installer install
+  expect_rc 1 "read-only Docker Root Dir exits 1"
+  expect_contains "read-only file system" "read-only message quotes the daemon error"
+  expect_contains "docker pull hello-world" "read-only message tells how to verify"
+  expect_contains "/etc/docker/daemon.json" "read-only message names data-root fix"
+  expect_absent "Wrote" "nothing was written before the failure"
+}
+
+case_install_full_flow() {
+  run_installer install
+  expect_rc 0 "install exits 0"
+  expect_contains "Preflight" "install runs preflight"
+  expect_contains "Health check passed" "install waits for health"
+  for image in "ghcr.io/${OWNER:-masolutionexpert}/pluglms:0.2.0-alpha.22" \
+               "ghcr.io/${OWNER:-masolutionexpert}/pluglms-tools:0.2.0-alpha.22" \
+               "ghcr.io/${OWNER:-masolutionexpert}/pluglms-postgres:16-alpine"; do
+    log_contains "docker pull ${image}" "install pulls ${image}"
+  done
+  log_absent "docker pull docker.io" "no Docker Hub pull"
+  log_absent "apt-get" "no apt call"
+  log_absent "systemctl" "no systemctl call"
+  log_contains "compose-up " "compose up ran"
+  log_contains "compose-run service=migrate" "encryption helper ran in tools container"
+  file_contains "IMAGE_TAG=0.2.0-alpha.22" "${PLUGLMS_ENV_FILE}" "env has IMAGE_TAG"
+  file_contains "SUPER_ADMIN_USERNAME=admin" "${PLUGLMS_ENV_FILE}" "env has admin username"
+  file_contains "^POSTGRES_PASSWORD=" "${PLUGLMS_ENV_FILE}" "env has database password"
+  file_contains "DATABASE_URL=postgresql://pluglms:" "${PLUGLMS_ENV_FILE}" "env has database URL"
+  [ ! -e "${PLUGLMS_ENV_FILE}" ] || [ "$(stat -c %a "${PLUGLMS_ENV_FILE}")" = "600" ] \
+    && pass "env file is 0600" \
+    || fail "env file is 0600" "mode is $(stat -c %a "${PLUGLMS_ENV_FILE}")"
+  if grep -q "^SUPER_ADMIN_PASSWORD=" "${PLUGLMS_ENV_FILE}"; then
+    fail "plain super-admin password is not stored" "SUPER_ADMIN_PASSWORD found in env"
+  else
+    pass "plain super-admin password is not stored"
+  fi
+  local encrypted printed
+  encrypted="$(sed -n 's/^SUPER_ADMIN_PASSWORD_ENCRYPTED=//p' "${PLUGLMS_ENV_FILE}" | tail -n 1)"
+  printed="$(printf '%s\n' "$OUT" | sed -n 's/^.*Super admin password: //p' | awk '{print $1}')"
+  if [ -n "$encrypted" ] && [ -n "$printed" ]; then
+    local decrypted
+    decrypted="$(SETTINGS_ENCRYPTION_KEY="$(sed -n 's/^SETTINGS_ENCRYPTION_KEY=//p' "${PLUGLMS_ENV_FILE}" | tail -n 1)" \
+      SUPER_ADMIN_PASSWORD_ENCRYPTED="${encrypted}" \
+      node -e 'const c=require(process.argv[1]);console.log(c.decryptSecret(process.env.SUPER_ADMIN_PASSWORD_ENCRYPTED))' \
+      "${SANDBOX}/prisma/admin-credentials.js")"
+    [ "$decrypted" = "$printed" ] \
+      && pass "stored cipher decrypts to the printed password" \
+      || fail "stored cipher decrypts to the printed password" "got '${decrypted:-none}'"
+  else
+    fail "stored cipher decrypts to the printed password" "missing cipher or printed password"
+  fi
+  if grep -q "^NEW_SUPER_ADMIN_PASSWORD=" "${PLUGLMS_ENV_FILE}"; then
+    fail "temp password key removed from env" "NEW_SUPER_ADMIN_PASSWORD still present"
+  else
+    pass "temp password key removed from env"
+  fi
+}
+
+case_install_is_idempotent() {
+  run_installer install >/dev/null 2>&1
+  local pg_before
+  pg_before="$(sed -n 's/^POSTGRES_PASSWORD=//p' "${PLUGLMS_ENV_FILE}" | tail -n 1)"
+  run_installer install
+  expect_rc 0 "second install exits 0"
+  local pg_after
+  pg_after="$(sed -n 's/^POSTGRES_PASSWORD=//p' "${PLUGLMS_ENV_FILE}" | tail -n 1)"
+  [ "$pg_before" = "$pg_after" ] \
+    && pass "second install keeps the generated secrets" \
+    || fail "second install keeps the generated secrets" "POSTGRES_PASSWORD changed"
+  expect_contains "Existing" "second install reports existing env"
+}
+
+case_update_bumps_tag() {
+  run_installer install >/dev/null 2>&1
   : > "${MOCK_LOG}"
+  run_installer update --tag 0.2.0-alpha.21
+  expect_rc 0 "update exits 0"
+  file_contains "IMAGE_TAG=0.2.0-alpha.21" "${PLUGLMS_ENV_FILE}" "update rewrites IMAGE_TAG"
+  log_contains "docker pull ghcr.io/masolutionexpert/pluglms:0.2.0-alpha.21" "update pulls the new tag"
+  log_contains "compose-up " "update restarts the stack"
+  expect_contains "0.2.0-alpha.22 -> 0.2.0-alpha.21" "update reports old and new tag"
 }
 
-# run_case <name> <script> -> sets CASE_OUT, CASE_RC
-run_case() {
-  CURRENT_CASE="$1"
-  local script="$2"
-  local file="${SANDBOX}/case.sh"
-  printf '%s\n' "${script}" > "${file}"
-  CASE_OUT="$(bash "${file}" 2>&1)"
-  CASE_RC=$?
-  printf '\n--- case: %s (rc=%s) ---\n%s\n' "${CURRENT_CASE}" "${CASE_RC}" "${CASE_OUT}"
+case_update_requires_env() {
+  run_installer update
+  expect_rc 1 "update without install exits 1"
+  expect_contains "Run 'install.sh install' first" "update asks for install first"
+  expect_contains "No environment file at" "update names the missing env file"
 }
 
-# ── case 1: a fresh environment ────────────────────────────────────────────
-new_sandbox fresh
-run_case "fresh environment" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-write_fresh_env "0.2.0-alpha.20"
-ensure_database_url
-printf "MODE=%s\n" "$(stat -c "%a" "${ENV_FILE}")"
-printf "TAG=%s\n" "$(env_get IMAGE_TAG)"
-printf "DBHOST=%s\n" "$(env_get DATABASE_URL | sed -E "s#postgresql://[^@]*@([^/]*)/.*#\1#")"
-printf "DBNAME=%s\n" "$(env_get DATABASE_URL | sed -E "s#.*/([^?]*).*#\1#")"
-printf "PLAINTEXT=%s\n" "$(grep -c "^SUPER_ADMIN_PASSWORD=" "${ENV_FILE}" || true)"
-printf "HASKEY=%s\n" "$(grep -c "^SETTINGS_ENCRYPTION_KEY=" "${ENV_FILE}" || true)"
-printf "HASOTP=%s\n" "$(grep -c "^OTP_PEPPER=" "${ENV_FILE}" || true)"
-printf "HASJWT=%s\n" "$(grep -c "^JWT_ACCESS_SECRET=" "${ENV_FILE}" || true)"
-'
-check "the .env file is private" "$(printf '%s' "$CASE_OUT" | sed -n 's/^MODE=//p')" "600"
-check "the release tag is stored" "$(printf '%s' "$CASE_OUT" | sed -n 's/^TAG=//p')" "0.2.0-alpha.20"
-check "the database host is the db service" "$(printf '%s' "$CASE_OUT" | sed -n 's/^DBHOST=//p')" "db:5432"
-check "the database name is pluglms" "$(printf '%s' "$CASE_OUT" | sed -n 's/^DBNAME=//p')" "pluglms"
-check "no plain admin password is stored" "$(printf '%s' "$CASE_OUT" | sed -n 's/^PLAINTEXT=//p')" "0"
-check "the settings key is stored" "$(printf '%s' "$CASE_OUT" | sed -n 's/^HASKEY=//p')" "1"
-check "the OTP pepper is stored" "$(printf '%s' "$CASE_OUT" | sed -n 's/^HASOTP=//p')" "1"
-check "the JWT secret is stored" "$(printf '%s' "$CASE_OUT" | sed -n 's/^HASJWT=//p')" "1"
+case_backup_and_restore() {
+  run_installer install >/dev/null 2>&1
+  : > "${MOCK_LOG}"
+  run_installer backup
+  expect_rc 0 "backup exits 0"
+  log_contains "compose-exec service=db cmd=pg_dump" "backup runs pg_dump in the db container"
+  local dump
+  dump="$(find "${PLUGLMS_STATE_DIR}/backups" -name 'pluglms-backup-*.sql' | head -n 1)"
+  [ -n "$dump" ] && pass "backup file created" || fail "backup file created" "no dump found"
+  grep -q "PostgreSQL database dump" "$dump" || fail "dump has content" "dump is empty"
+  : > "${MOCK_LOG}"
+  PLUGLMS_ASSUME_YES=1 run_installer restore --file "$dump"
+  expect_rc 0 "restore exits 0"
+  log_contains "compose-exec service=db cmd=psql" "restore pipes the dump into psql"
+}
 
-# ── case 2: a password with special characters ──────────────────────────────
-new_sandbox encoding
-run_case "database url encoding" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-write_fresh_env "0.2.0-alpha.20"
-env_set POSTGRES_PASSWORD "p@ss w/rd:#"
-ensure_database_url
-printf "URL=%s\n" "$(env_get DATABASE_URL)"
-'
-check_contains "the password is percent encoded" "$CASE_OUT" "p%40ss%20w%2Frd%3A%23"
+case_doctor_reports_root_dir() {
+  run_installer install >/dev/null 2>&1
+  : > "${MOCK_LOG}"
+  run_installer doctor
+  expect_rc 0 "doctor exits 0"
+  expect_contains "Docker Root Dir writable: YES" "doctor reports writable root dir"
+  expect_contains "GHCR pull: OK" "doctor probes a GHCR pull"
+  MOCK_DOCKER_ROOT_DIR="/proc/pluglms-no-write" run_installer doctor
+  expect_contains "Docker Root Dir writable: NO" "doctor reports an unwritable root dir"
+}
 
-# ── case 3: backup, manifest and restore ────────────────────────────────────
-new_sandbox backup
-run_case "backup and restore" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-write_fresh_env "0.2.0-alpha.20"
-ensure_database_url
-new_backup "test"
-file="${BACKUP_FILE}"
-printf "FILE=%s\n" "${file}"
-printf "GZ=%s\n" "$(gzip -t "${file}" 2>/dev/null && echo yes || echo no)"
-printf "CONTENT=%s\n" "$(gzip -dc "${file}" | grep -c "CREATE TABLE" || true)"
-write_rollback_manifest "0.2.0-alpha.19" "0.2.0-alpha.20" "${file}"
-printf "MANIFEST=%s\n" "$(cat "${BACKUP_DIR}/rollback-0.2.0-alpha.20.manifest")"
-export MOCK_CAPTURE_STDIN="${SANDBOX}/restored.sql"
-db_restore "${file}"
-printf "RESTORED=%s\n" "$(grep -c "CREATE TABLE" "${SANDBOX}/restored.sql" || true)"
-'
-check_contains "the backup is a gzip archive" "$CASE_OUT" "GZ=yes"
-check_contains "the backup holds the dump" "$CASE_OUT" "CONTENT=1"
-check_contains "the manifest records the versions" "$CASE_OUT" "from_tag=0.2.0-alpha.19"
-check_contains "the manifest records the target" "$CASE_OUT" "to_tag=0.2.0-alpha.20"
-check_contains "the backup is restored decompressed" "$CASE_OUT" "RESTORED=1"
+case_uninstall_and_purge() {
+  run_installer install >/dev/null 2>&1
+  : > "${MOCK_LOG}"
+  run_installer uninstall
+  expect_rc 0 "uninstall exits 0"
+  log_contains "compose-down --remove-orphans" "uninstall stops the stack"
+  [ -f "${PLUGLMS_ENV_FILE}" ] && pass "uninstall keeps the env file" || fail "uninstall keeps the env file"
+  : > "${MOCK_LOG}"
+  PLUGLMS_ASSUME_YES=1 run_installer uninstall --purge
+  expect_rc 0 "uninstall --purge exits 0"
+  log_contains "compose-down -v" "purge removes volumes"
+  [ ! -f "${PLUGLMS_ENV_FILE}" ] && pass "purge removes the env file" || fail "purge removes the env file"
+}
 
-# ── case 4: the PostgreSQL image falls back to the public image ─────────────
-new_sandbox image-fallback
-run_case "postgres image fallback" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-write_fresh_env "0.2.0-alpha.20"
-env_set POSTGRES_IMAGE "ghcr.io/masolutionexpert/pluglms-postgres:16-alpine"
-export MOCK_PULL_FAIL_MATCH="pluglms-postgres"
-pull_image "$(env_get POSTGRES_IMAGE)" || printf "PULL_FAILED=1\n"
-printf "IMAGE=%s\n" "$(env_get POSTGRES_IMAGE)"
-'
-check_not_contains "the mirror failure is handled" "$CASE_OUT" "PULL_FAILED=1"
-check_contains "the public image is used" "$CASE_OUT" "IMAGE=postgres:16-alpine"
+case_ghcr_only_guard() {
+  OUT="$(source_installer 'docker.io/library/postgres:16-alpine')"; RC=$?
+  expect_rc 1 "non-GHCR pull is refused"
+  expect_contains "Refusing non-GHCR image" "guard message names the image"
+}
 
-# ── case 5: the latest release tag ──────────────────────────────────────────
-new_sandbox release
-cat > "${SANDBOX}/releases.json" <<'JSON'
-[{"tag_name":"v0.2.0-alpha.20","prerelease":true},{"tag_name":"v0.2.0-alpha.19","prerelease":true}]
-JSON
-export MOCK_RELEASES_FILE="${SANDBOX}/releases.json"
-run_case "latest release tag" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-printf "TAG=%s\n" "$(latest_release_tag)"
-'
-check_contains "the newest tag is found" "$CASE_OUT" "TAG=0.2.0-alpha.20"
+case_help_exits_zero() {
+  run_installer help
+  expect_rc 0 "help exits 0"
+  expect_contains "restore   --file FILE" "help lists restore"
+}
 
-# ── case 6: the release file falls back to the local copy ───────────────────
-new_sandbox fetch
-run_case "release file fallback" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-export MOCK_CURL_FAIL_MATCH="github"
-dest="${SANDBOX}/compose.yml"
-if fetch_release_file "deploy/compose.yml" "${dest}" "0.2.0-alpha.20"; then
-  printf "FETCHED=1\n"
-fi
-printf "LOCAL=%s\n" "$(grep -c "services:" "${dest}" || true)"
-'
-check_contains "the local copy replaces the download" "$CASE_OUT" "FETCHED=1"
-check_contains "the local copy is used" "$CASE_OUT" "LOCAL=1"
+# ------------------------------------------------------------------- main --
+for case_fn in \
+  case_no_args_exits_2 \
+  case_unknown_command_fails \
+  case_not_root_fails \
+  case_no_docker_fails_without_apt \
+  case_daemon_unreachable_fails \
+  case_compose_missing_fails \
+  case_readonly_docker_root_fails \
+  case_install_full_flow \
+  case_install_is_idempotent \
+  case_update_bumps_tag \
+  case_update_requires_env \
+  case_backup_and_restore \
+  case_doctor_reports_root_dir \
+  case_uninstall_and_purge \
+  case_ghcr_only_guard \
+  case_help_exits_zero; do
+  new_sandbox
+  "$case_fn"
+done
 
-# ── case 7: the installation ────────────────────────────────────────────────
-new_sandbox install
-run_case "installation" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-TARGET_TAG="0.2.0-alpha.20"
-cmd_install >/dev/null 2>&1
-printf "RC=%s\n" "$?"
-printf "ENV=%s\n" "$(test -f "${ENV_FILE}" && echo yes || echo no)"
-printf "MODE=%s\n" "$(stat -c "%a" "${ENV_FILE}")"
-printf "COMPOSE=%s\n" "$(test -f "${STATE_DIR}/compose.yml" && echo yes || echo no)"
-printf "INSTALLER=%s\n" "$(test -f "${STATE_DIR}/install.sh" && echo yes || echo no)"
-printf "TAG=%s\n" "$(env_get IMAGE_TAG)"
-printf "ENCRYPTED=%s\n" "$(test -n "$(env_get SUPER_ADMIN_PASSWORD_ENCRYPTED)" && echo yes || echo no)"
-printf "PLAINTEXT=%s\n" "$(grep -c "^SUPER_ADMIN_PASSWORD=" "${ENV_FILE}" || true)"
-printf "MIGRATE=%s\n" "$(grep -c "compose-run service=migrate" "${MOCK_LOG}" || true)"
-printf "PULLS=%s\n" "$(grep -c "^docker pull " "${MOCK_LOG}" || true)"
-printf "DBUP=%s\n" "$(grep -c "compose-exec service=db cmd=pg_isready" "${MOCK_LOG}" || true)"
-'
-check_contains "the installation succeeds" "$CASE_OUT" "RC=0"
-check_contains "the environment file exists" "$CASE_OUT" "ENV=yes"
-check_contains "the environment file is private" "$CASE_OUT" "MODE=600"
-check_contains "the compose file is stored" "$CASE_OUT" "COMPOSE=yes"
-check_contains "the installer is stored" "$CASE_OUT" "INSTALLER=yes"
-check_contains "the release tag is stored" "$CASE_OUT" "TAG=0.2.0-alpha.20"
-check_contains "the admin password is encrypted" "$CASE_OUT" "ENCRYPTED=yes"
-check_not_contains "no plain admin password is stored" "$CASE_OUT" "PLAINTEXT=1"
-check_contains "the migration service runs" "$CASE_OUT" "MIGRATE=1"
-check_contains "the images are pulled" "$CASE_OUT" "PULLS=3"
-check_contains "the database is probed" "$CASE_OUT" "DBUP=1"
-
-# ── case 8: the update keeps a backup and writes a manifest ─────────────────
-new_sandbox update
-run_case "update" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-write_fresh_env "0.2.0-alpha.19"
-ensure_database_url
-printf "OLD=%s\n" "$(env_get IMAGE_TAG)"
-TARGET_TAG="0.2.0-alpha.20"
-cmd_update >/dev/null 2>&1
-printf "RC=%s\n" "$?"
-printf "TAG=%s\n" "$(env_get IMAGE_TAG)"
-printf "BACKUPS=%s\n" "$(ls -1 "${BACKUP_DIR}"/*.gz 2>/dev/null | wc -l)"
-printf "MANIFEST=%s\n" "$(cat "${BACKUP_DIR}/rollback-0.2.0-alpha.20.manifest" 2>/dev/null | grep -c from_tag || true)"
-'
-check_contains "the update succeeds" "$CASE_OUT" "RC=0"
-check_contains "the new tag is stored" "$CASE_OUT" "TAG=0.2.0-alpha.20"
-check_contains "a backup is kept" "$CASE_OUT" "BACKUPS=1"
-check_contains "a rollback manifest is written" "$CASE_OUT" "MANIFEST=1"
-
-# ── case 9: a failed update restores the previous release ───────────────────
-new_sandbox rollback
-run_case "failed update rolls back" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-unset MOCK_HEALTH_OK
-write_fresh_env "0.2.0-alpha.19"
-ensure_database_url
-TARGET_TAG="0.2.0-alpha.20"
-( cmd_update >/dev/null 2>&1 )
-printf "RC=%s\n" "$?"
-printf "TAG=%s\n" "$(env_get IMAGE_TAG)"
-'
-check_contains "the update fails" "$CASE_OUT" "RC=1"
-check_contains "the previous release is restored" "$CASE_OUT" "TAG=0.2.0-alpha.19"
-
-# ── case 10: a legacy .env is migrated ──────────────────────────────────────
-new_sandbox legacy
-cat > "${SANDBOX}/.env" <<'ENV'
-DATABASE_URL=postgresql://legacy:legacy@127.0.0.1:5432/pluglms?schema=public
-SETTINGS_ENCRYPTION_KEY=legacy-settings-key
-OTP_PEPPER=legacy-otp-pepper
-JWT_ACCESS_SECRET=legacy-access
-JWT_REFRESH_SECRET=legacy-refresh
-APP_ORIGIN=http://127.0.0.1:8080
-ENV
-run_case "legacy environment" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-TARGET_TAG="0.2.0-alpha.20"
-cmd_install >/dev/null 2>&1
-printf "RC=%s\n" "$?"
-printf "KEY=%s\n" "$(env_get SETTINGS_ENCRYPTION_KEY)"
-printf "LEGACY=%s\n" "$(env_get LEGACY_DATABASE_URL)"
-printf "HOST=%s\n" "$(env_get DATABASE_URL | sed -E "s#postgresql://[^@]*@([^/]*)/.*#\1#")"
-printf "OLD=%s\n" "$(test -f "${STATE_DIR}/.env.old" && echo yes || echo no)"
-'
-check_contains "the installation succeeds" "$CASE_OUT" "RC=0"
-check_contains "the existing secrets are kept" "$CASE_OUT" "KEY=legacy-settings-key"
-check_contains "the old database URL is kept" "$CASE_OUT" "LEGACY=postgresql://legacy:legacy@127.0.0.1:5432/pluglms"
-check_contains "the database points to the db service" "$CASE_OUT" "HOST=db:5432"
-check_contains "the legacy file is copied" "$CASE_OUT" "OLD=yes"
-
-# ── case 11: the Docker repository mirror ───────────────────────────────────
-new_sandbox apt
-run_case "docker repository mirror" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-install_docker_apt >/dev/null 2>&1
-printf "RC=%s\n" "$?"
-printf "APT=%s\n" "$(grep -c "apt-get update" "${MOCK_LOG}" || true)"
-'
-check_contains "the mirror installation fails without a reachable mirror" "$CASE_OUT" "RC=1"
-check_not_contains "no apt update runs without a reachable mirror" "$CASE_OUT" "APT=1"
-
-new_sandbox apt-ok
-export MOCK_DOCKER_MIRROR_OK=1
-run_case "docker repository mirror available" '
-source "${SANDBOX}/deploy/install.sh"
-trap - ERR
-set +e
-install_docker_apt >/dev/null 2>&1
-printf "RC=%s\n" "$?"
-printf "LIST=%s\n" "$(test -f "${PLUGLMS_APT_SOURCES_DIR}/docker.list" && echo yes || echo no)"
-printf "APT=%s\n" "$(grep -c "Dir::Etc::sourcelist=" "${MOCK_LOG}" || true)"
-printf "TIMEOUT=%s\n" "$(grep -q "Acquire::http::Timeout=15" "${MOCK_LOG}" && echo yes || echo no)"
-'
-check_contains "the mirror installation succeeds" "$CASE_OUT" "RC=0"
-check_contains "the Docker list is written" "$CASE_OUT" "LIST=yes"
-check_contains "the apt update is limited to the Docker list" "$CASE_OUT" "APT=1"
-check_contains "the apt update has a timeout" "$CASE_OUT" "TIMEOUT=yes"
-
-printf '\n%s passed, %s failed\n' "${PASS}" "${FAIL}"
-[[ "${FAIL}" -eq 0 ]]
+rm -rf "${SANDBOX}" 2>/dev/null || true
+printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

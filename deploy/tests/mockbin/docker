@@ -5,15 +5,14 @@
 # sets, so the installer paths can be exercised without a Docker daemon.
 # It never touches the host: no container is created, no image is pulled.
 #
-# The mock understands the calls the new installer makes:
-#   docker info / version
+# Understood calls:
+#   docker info [--format '{{.DockerRootDir}}']
+#   docker version [--format ...]
 #   docker pull <image>
-#   docker run --rm --entrypoint sh <image> -c 'ls ...'   (image migrations)
-#   docker run --rm --network host ... pg_dump ...        (legacy import)
 #   docker compose version
-#   docker compose ... exec -T db {psql|pg_dump|pg_isready}
-#   docker compose ... run --rm -T migrate node ...
-#   docker compose ... {up|ps|logs|down}
+#   docker compose ... up|down|ps|logs
+#   docker compose ... exec -T db {pg_dump|psql}
+#   docker compose ... run --rm -T migrate node ... --encrypt-only
 set -u
 
 if [[ -n "${MOCK_LOG:-}" ]]; then
@@ -33,7 +32,7 @@ done
 mock_env_value() {
   local key="$1"
   [[ -n "${MOCK_ENV_FILE}" && -f "${MOCK_ENV_FILE}" ]] || return 0
-  sed -n "s/^${key}=//p" "${MOCK_ENV_FILE}" | tail -n 1 | sed "s/^'//; s/'$//"
+  sed -n "s/^${key}=//p" "${MOCK_ENV_FILE}" | tail -n 1
 }
 
 mock_dump() {
@@ -44,6 +43,13 @@ mock_dump() {
 
 case "${1:-}" in
   info)
+    if [[ -n "${MOCK_DOCKER_INFO_FAIL:-}" ]]; then
+      printf 'Cannot connect to the Docker daemon\n' >&2
+      exit 1
+    fi
+    if [[ "$*" == *DockerRootDir* ]]; then
+      printf '%s\n' "${MOCK_DOCKER_ROOT_DIR:-/var/lib/docker}"
+    fi
     exit 0
     ;;
   version)
@@ -58,42 +64,8 @@ case "${1:-}" in
     fi
     exit 0
     ;;
-  run)
-    shift
-    entrypoint=""
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --rm) shift ;;
-        --entrypoint) entrypoint="${2:-}"; shift 2 ;;
-        --network|-e|--env) shift 2 ;;
-        *) break ;;
-      esac
-    done
-    image="${1:-}"
-    shift || true
-    if [[ "${entrypoint}" == "sh" ]]; then
-      # docker run --rm --entrypoint sh <image> -c 'ls -1 /app/prisma/migrations'
-      if [[ -n "${MOCK_IMAGE_MIGRATIONS_FAIL:-}" ]]; then
-        printf 'Unable to find image locally: %s\n' "${image}" >&2
-        exit 1
-      fi
-      printf '%s\n' "${MOCK_IMAGE_MIGRATIONS:-}"
-      exit 0
-    fi
-    # docker run --rm --network host -e PGPASSWORD=... <image> pg_dump ...
-    if [[ "$*" == *pg_dump* ]]; then
-      if [[ -n "${MOCK_PG_DUMP_FAIL:-}" ]]; then
-        printf 'pg_dump: error: connection to the server failed\n' >&2
-        exit 1
-      fi
-      mock_dump
-      exit 0
-    fi
-    exit 0
-    ;;
   compose)
     shift
-    # Skip the global flags until the sub-command is found.
     sub=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -108,11 +80,20 @@ case "${1:-}" in
     done
     case "${sub}" in
       version)
+        if [[ -n "${MOCK_COMPOSE_MISSING:-}" ]]; then
+          printf 'docker: 'compose' is not a docker command.\n' >&2
+          exit 1
+        fi
         printf '%s\n' "Docker Compose version v2.32.4"
         exit 0
         ;;
+      up|down|ps|logs)
+        if [[ -n "${MOCK_LOG:-}" ]]; then
+          printf 'compose-%s %s\n' "${sub}" "$*" >> "${MOCK_LOG}"
+        fi
+        exit 0
+        ;;
       exec)
-        # docker compose exec -T db psql ...
         service=""
         while [[ $# -gt 0 ]]; do
           case "$1" in
@@ -130,9 +111,6 @@ case "${1:-}" in
           printf 'compose-exec service=%s cmd=%s\n' "${service}" "${command}" >> "${MOCK_LOG}"
         fi
         case "${command}" in
-          pg_isready)
-            exit 0
-            ;;
           pg_dump)
             if [[ -n "${MOCK_PG_DUMP_FAIL:-}" ]]; then
               printf 'pg_dump: error: connection to the server failed\n' >&2
@@ -142,36 +120,7 @@ case "${1:-}" in
             exit 0
             ;;
           psql)
-            sql=""
-            restore=0
-            previous=""
-            for argument in "$@"; do
-              case "${previous}" in
-                -c) sql="${argument}" ;;
-                -f)
-                  if [[ "${argument}" == "-" ]]; then
-                    restore=1
-                  else
-                    sql="$(cat "${argument}" 2>/dev/null || true)"
-                  fi
-                  ;;
-              esac
-              previous="${argument}"
-            done
-            if [[ "${sql}" == *"_prisma_migrations"* ]]; then
-              if [[ -n "${MOCK_PSQL_FAIL_MATCH:-}" && "${sql}" == *"${MOCK_PSQL_FAIL_MATCH}"* ]]; then
-                printf 'psql: error: connection to the server was lost\n' >&2
-                exit 1
-              fi
-              printf '%s\n' "${MOCK_APPLIED_MIGRATIONS:-}"
-              exit 0
-            fi
-            if [[ "${sql}" == *to_regclass* ]]; then
-              printf '%s\n' "${MOCK_MIGRATIONS_TABLE-_prisma_migrations}"
-              exit 0
-            fi
-            # A restore streams the dump into psql: record what arrived.
-            if [[ "${restore}" -eq 1 && -n "${MOCK_CAPTURE_STDIN:-}" ]]; then
+            if [[ -n "${MOCK_CAPTURE_STDIN:-}" ]]; then
               cat >> "${MOCK_CAPTURE_STDIN}"
             fi
             exit 0
@@ -180,7 +129,6 @@ case "${1:-}" in
         esac
         ;;
       run)
-        # docker compose run --rm -T migrate node scripts/rotate-super-admin-password.js --encrypt-only
         service=""
         while [[ $# -gt 0 ]]; do
           case "$1" in

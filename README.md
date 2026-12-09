@@ -54,14 +54,30 @@ sees only their own courses.
 - Settings secrets (Kavenegar API key, PlugNmeet key/secret) are stored AES-256-GCM encrypted and are
   never returned by the API — only a "configured" flag.
 
-## Server installation (install bundle)
+## Server installation (installer v3)
 
-Everything a fresh Ubuntu/Debian server needs is installed by one command. The script prepares the
-host (Docker Engine and the **Compose v2** plugin, installed from the official Docker repository
-with regional mirrors as a fallback), writes a `.env` with random secrets, pulls the release
-images, starts the stack and waits for the app to answer `/api/health`.
+The installer is a single script, `deploy/install.sh` (version 3). It has **no interactive menu and
+no package manager**: it never runs `apt`, never installs Docker, and never touches
+`systemctl`. Its prerequisites are **Docker Engine and the Compose v2 plugin**, which must already
+be on the server; when one is missing, the script fails with a pointer to the official install
+guide (https://docs.docker.com/engine/install/) instead of trying to install anything.
 
-The application is deployed as a **Docker Compose stack with three services**:
+All images are pulled **from GHCR only** — there is no Docker Hub fallback. The PostgreSQL image is
+mirrored into GHCR by the release workflow (`ghcr.io/<owner>/pluglms-postgres:16-alpine`), so a
+server without Docker Hub access still installs.
+
+Before anything is changed, the preflight verifies:
+
+- the script runs as root,
+- the `docker` binary exists and the daemon answers,
+- Compose v2 is available,
+- the **Docker Root Dir is writable** — a read-only data root is the usual cause of
+  `Error response from daemon: read-only file system` during pulls, and the script fails with the
+  exact remediation (remount read-write, or set a writable `data-root` in
+  `/etc/docker/daemon.json`, then verify with `docker pull hello-world`). `doctor` reports the same
+  condition.
+
+The application is deployed as a **Docker Compose stack with three services** (`deploy/compose.yml`):
 
 | Service | Image | Role |
 | --- | --- | --- |
@@ -69,143 +85,87 @@ The application is deployed as a **Docker Compose stack with three services**:
 | `migrate` | `ghcr.io/<owner>/pluglms-tools:<tag>` | one-shot job: `prisma migrate deploy` + the idempotent seed |
 | `app` | `ghcr.io/<owner>/pluglms:<tag>` | the Next.js standalone server (UI and API in one process) |
 
-The database is **not** installed on the host any more: PostgreSQL is a Compose service, it is
-never published to the network, and the containers address it by its service name (`db`). The
-PostgreSQL image is mirrored into GHCR by the release workflow, so a server that cannot reach
-Docker Hub still installs; when the mirror is unavailable the installer falls back to the
-official `postgres:16-alpine` image and writes the change back to the `.env`.
-
-The deployment state lives in `/opt/pluglms` (override with `PLUGLMS_HOME`):
-
-```
-/opt/pluglms/
-  .env            configuration and secrets (mode 0600)
-  compose.yml     the stack definition of the deployed release
-  install.sh      the installer of the deployed release
-  backups/        database dumps (gzipped) and the rollback manifests
-  logs/           installer logs
-```
+The database is a Compose service, not a host package: no apt repository is involved, it is never
+published to the network, and the containers address it by its service name (`db`).
 
 ### Commands
 
 ```bash
-# 1) Get the install bundle (from this repo's Releases, or clone it)
+# 1) Get the code
 git clone https://github.com/MASolutionExpert/PlugLMS.git
 cd PlugLMS
 
-# 2) Run the installer as root (sudo is not required when already root)
+# 2) Run the installer as root (Docker Engine + Compose v2 must already be installed)
 sudo bash deploy/install.sh install
 ```
 
 | Command | What it does |
 | --- | --- |
-| `install` | prepare the host, write the `.env`, pull the images, migrate, start, verify the health |
-| `update` | back up, pull the new tag, migrate, recreate, verify; rolls back automatically when the new release is not healthy |
-| `rollback` | go back to the previous tag; schema aware (the database backup is restored when the target release does not know the applied migrations) |
-| `backup` | write a `pg_dump` of the database into `backups/` (gzipped) |
-| `restore` | restore a dump (the file is selected interactively or with `--file`) |
-| `import-db` | import a legacy host database into the container database (`--from-url <url>`) |
-| `status` | the deployed release, the state directory, the health and the containers |
-| `logs` | the container logs (`--service app\|db\|migrate`) |
-| `doctor` | diagnose the host (Docker, disk, registry) and the deployment |
-| `uninstall` | stop and remove the containers; `--purge` also removes the volume and the state directory |
-| `menu` | interactive menu (the default when the script runs on a terminal) |
+| `install [--tag TAG]` | preflight, pull the images, write `deploy/.env`, start `db`, encrypt the super-admin password, migrate, start, wait for `/api/health` |
+| `update [--tag TAG]` | preflight, pull the new tag, migrate, recreate the stack, verify the health |
+| `status` | the containers (`docker compose ps`) and the health endpoint |
+| `logs [--service S]` | follow the container logs |
+| `backup [--out FILE]` | `pg_dump` of the database into `deploy/state/backups/` |
+| `restore --file FILE` | pipe a dump back into `psql` (asks for confirmation) |
+| `doctor` | diagnose Docker, Compose, the Docker Root Dir writability and a GHCR pull |
+| `uninstall [--purge]` | stop the stack; `--purge` also removes the volumes and `deploy/.env` |
+| `help` | show the usage |
 
-Options: `--tag <version>`, `--service <name>`, `--file <path>`, `--from-url <url>`, `--purge`,
-`-y`/`--yes` (no confirmation prompts), `-h`/`--help`, `-v`/`--version`.
+There is no menu and no default command: running the script without a subcommand prints the usage
+and exits with code 2. Options: `--tag`, `--owner`, `--service`, `--out`, `--file`, `--purge`,
+`-h`/`--help`.
 
 ```bash
-sudo bash deploy/install.sh install --tag 0.2.0-alpha.20   # install a specific release
-sudo bash deploy/install.sh install --yes                   # unattended install
-sudo bash deploy/install.sh update --yes                    # update to the latest release
-sudo bash deploy/install.sh update --tag 0.2.0-alpha.21 --yes
-sudo bash deploy/install.sh rollback                        # go back to the previous release
-sudo bash deploy/install.sh backup                          # write a database dump
-sudo bash deploy/install.sh restore --file /opt/pluglms/backups/20260101T000000Z-manual.sql.gz
-sudo bash deploy/install.sh import-db --from-url 'postgresql://user:pass@old-host:5432/pluglms'
+sudo bash deploy/install.sh install --tag 0.2.0-alpha.22   # install a specific release
+sudo bash deploy/install.sh update --tag 0.2.0-alpha.23    # move to a new release
 sudo bash deploy/install.sh status
 sudo bash deploy/install.sh logs --service app
+sudo bash deploy/install.sh backup
+sudo bash deploy/install.sh restore --file deploy/state/backups/pluglms-backup-<date>.sql
 sudo bash deploy/install.sh doctor
 sudo bash deploy/install.sh uninstall --purge
 ```
 
-An update pulls the tag of the **latest published release** (read from the GitHub API; the pinned
-`DEFAULT_TAG` is only the fallback when GitHub cannot be reached). It writes a database backup
-**before** anything is changed and aborts when that backup fails — nothing is changed without a
-recoverable copy of the data. The backup and the target tag are recorded in a rollback manifest
-(`backups/rollback-<to-tag>.manifest`), so `rollback` knows both the previous release and the
-matching dump. When the new release does not become healthy, the installer restores the previous
-images and the backup automatically.
+### Configuration and state
 
-The migrations and the seed run in the separate one-shot `migrate` service, never in the
-application container: the app image holds only the Next.js standalone server and starts after
-the migration job finished successfully (`service_completed_successfully`).
+Everything the installer manages lives next to the stack definition (override the paths with
+`PLUGLMS_ENV_FILE`, `PLUGLMS_COMPOSE_FILE`, `PLUGLMS_STATE_DIR`, `PLUGLMS_BACKUP_DIR`):
 
-### Configuration
+```
+deploy/
+  .env             configuration and secrets (mode 0600, never committed)
+  compose.yml      the stack definition
+  state/backups/   database dumps
+```
 
-The values that are not written by the installer itself are read from the environment:
+`install` writes `deploy/.env` with random secrets (`POSTGRES_PASSWORD`, `SETTINGS_ENCRYPTION_KEY`,
+`OTP_PEPPER`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, mode 0600) and the tag in `IMAGE_TAG`.
+Re-running `install` keeps an existing `.env` and only updates the tag, so secrets are never
+rotated by accident.
+
+The super-admin password is generated randomly, shown **once** in the install summary, and stored
+only in its encrypted form (`SUPER_ADMIN_PASSWORD_ENCRYPTED`, AES-256-GCM with
+`SETTINGS_ENCRYPTION_KEY`) — the plain value is never written to any file. The encryption runs in
+the one-shot `migrate` service via
+`node scripts/rotate-super-admin-password.js --encrypt-only`.
+
+Environment variables the installer reads:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PLUGLMS_HOME` | `/opt/pluglms` | the state directory (`.env`, `compose.yml`, `backups/`) |
-| `PLUGLMS_HEALTH_ATTEMPTS` | `90` | how many times the health endpoint is probed after a start |
+| `PLUGLMS_HEALTH_ATTEMPTS` | `60` | how many times the health endpoint is probed after a start |
 | `PLUGLMS_HEALTH_INTERVAL` | `3` | seconds between two health probes |
-| `PLUGLMS_DB_WAIT_ATTEMPTS` | `60` | how many times the database container is probed |
-| `PLUGLMS_DB_WAIT_INTERVAL` | `2` | seconds between two database probes |
-| `PLUGLMS_APT_KEYRING_DIR` | `/etc/apt/keyrings` | where the Docker apt key is stored |
-| `PLUGLMS_APT_SOURCES_DIR` | `/etc/apt/sources.list.d` | where the Docker apt source is written |
-| `PLUGLMS_DOCKER_MIRRORS` | Docker, Aliyun and Tencent | comma separated list of the Docker download mirrors |
-| `PLUGLMS_ASSUME_YES` | `0` | `1` answers every confirmation with yes |
-| `PLUGLMS_SKIP_SELF_UPDATE` | `0` | `1` keeps the local installer and stack definition instead of downloading the ones of the new tag |
+| `PLUGLMS_ENV_FILE` / `PLUGLMS_STATE_DIR` / `PLUGLMS_BACKUP_DIR` | under `deploy/` | where the `.env`, state and backups live |
+| `PLUGLMS_TAG` / `PLUGLMS_OWNER` | latest release / `masolutionexpert` | the image tag and the GHCR owner |
+| `PLUGLMS_ASSUME_YES` | `0` | `1` answers every confirmation with yes (non-interactive runs) |
 
-The `apt` calls of the installer touch only the Docker source list and never wait longer than 15
-seconds for a mirror, so an unreachable regional mirror cannot block the installation.
-
-- App: `http://SERVER_IP:8080`
+- App: `http://SERVER_IP:8080` (`APP_PORT` in `deploy/.env`)
 - Health endpoint: `http://SERVER_IP:8080/api/health`
-- The super admin password is stored encrypted in `.env`
-  (`SUPER_ADMIN_PASSWORD_ENCRYPTED`, AES-256-GCM with `SETTINGS_ENCRYPTION_KEY`) — the plain
-  password is never written to the file. To rotate it, run the helper of the tools image and
-  copy the printed `ENCRYPTED=` payload into `SUPER_ADMIN_PASSWORD_ENCRYPTED`:
 
-```bash
-export NEW_SUPER_ADMIN_PASSWORD='<new-password>'
-sudo -E docker compose --project-name pluglms --env-file /opt/pluglms/.env \
-  -f /opt/pluglms/compose.yml run --rm -T -e NEW_SUPER_ADMIN_PASSWORD migrate \
-  node scripts/rotate-super-admin-password.js --apply
-```
-
-### Required runtime configuration
-
-Two values are mandatory in production — the application refuses to start without them instead of
-falling back to a guess:
-
-- `APP_ORIGIN` — the public base URL of the deployment (for example `https://lms.example.com`).
-  Every participant link is built from it, so it is never derived from a request header (a caller
-  could point it anywhere). The installer pre-fills it with the detected host address and asks for
-  the real domain; `.env.example` documents the format.
-- `OTP_PEPPER` — a random secret of at least 16 characters that is mixed into the OTP hash
-  (HMAC-SHA-256). Without it, a database dump makes every 6-digit code brute-forceable. The
-  installer generates one when the `.env` has none; rotating it invalidates the codes that are
-  still waiting to be verified.
-
-The container's housekeeping job (prune of expired OTP codes, expired/revoked refresh tokens and
-old finished exam attempts) is driven by three optional values:
-
-- `MAINTENANCE_ENABLED` — `true` (the default, and the value when it is unset) runs the
-  housekeeping job; `false` disables it completely. Only these two values are accepted: any
-  other value is a hard error and the application refuses to start instead of guessing.
-- `EXAM_ATTEMPT_RETENTION_DAYS` — how many days a **finished** exam attempt is kept. It is empty by
-  default, which keeps every attempt forever: the retention window is the owner's decision.
-- `MAINTENANCE_DRY_RUN` — set it to `true` to make the prune only count what it would delete,
-  without deleting anything. Run it once to inspect the effect, then set it back to `false`.
-
-A participant join link is a one-time invitation, so its lifetime is configurable:
-
-- `JOIN_LINK_TTL_HOURS` — how long a participant join link stays valid, in hours (default: `72`,
-  allowed range: `1`–`720`). A link stops working at its expiry and can be used only once; when it
-  expires, the operator issues a fresh one from the course page ("لینک جدید"). A malformed value is
-  a hard error: the application refuses to run with it instead of issuing links that never expire.
+`APP_ORIGIN` must be set to the public base URL of the deployment (for example
+`https://lms.example.com`): every participant link is built from it. The migrations and the seed
+run in the separate one-shot `migrate` service, never in the application container; the app starts
+only after that job finished successfully (`service_completed_successfully`).
 
 ## Local development
 

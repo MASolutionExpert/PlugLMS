@@ -1,8 +1,0 @@
-#!/bin/bash
-# Mock apt-get — test infrastructure for deploy/tests/run-installer-tests.sh.
-# The harness never installs packages; the command only has to succeed.
-set -u
-if [[ -n "${MOCK_LOG:-}" ]]; then
-  printf 'apt-get %s\n' "$*" >> "${MOCK_LOG}"
-fi
-exit 0
