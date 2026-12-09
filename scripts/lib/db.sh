@@ -17,7 +17,11 @@ sql_quote_ident() {
 
 psql_admin() {
   # psql_admin <sql> — run SQL as the local postgres admin user.
-  run_as_root sudo -u postgres psql -v ON_ERROR_STOP=1 -qAtX -c "${1}"
+  # The installer only runs as root (require_root), so sudo is called
+  # directly here; there is no run_as_root helper (regression: db.sh once
+  # called a non-existent "run_as_root" and every psql_admin call died
+  # with "run_as_root: command not found").
+  sudo -u postgres psql -v ON_ERROR_STOP=1 -qAtX -c "${1}"
 }
 
 psql_url() {

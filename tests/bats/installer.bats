@@ -445,3 +445,19 @@ FAKE
   [[ "${output}" == *"after 3 attempts"* ]]
   rm -rf "${INSTALL_DIR}" "${CALLS}" "${INSTALL_LOG}"
 }
+
+# ── psql_admin ────────────────────────────────────────────────────────────
+@test "psql_admin calls sudo -u postgres psql directly (no undefined helper)" {
+  # Regression: db.sh called a non-existent "run_as_root" helper, so every
+  # psql_admin call died with "run_as_root: command not found".
+  local stub
+  stub="$(mktemp -d)"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*"\n' > "${stub}/sudo"
+  chmod +x "${stub}/sudo"
+  PATH="${stub}:${PATH}" run psql_admin "SELECT 1;"
+  rm -rf "${stub}"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"-u postgres psql"* ]]
+  [[ "${output}" == *"SELECT 1;"* ]]
+  [[ "${output}" != *"run_as_root"* ]]
+}

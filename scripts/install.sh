@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 1.0.4
+# pluglms-deploy-version: 1.0.5
 # =============================================================================
 #  PlugLMS — one-line host installer and service menu (no Docker on the host)
 #
@@ -17,7 +17,7 @@
 set -Eeuo pipefail
 umask 027
 
-SCRIPT_VERSION="1.0.4"
+SCRIPT_VERSION="1.0.5"
 
 # Used before project.conf exists (piped mode: curl … | bash). Keep in sync
 # with REPO_RAW_BASE in scripts/project.conf.
