@@ -74,9 +74,10 @@ sudo -E env \
 ```
 
 Answers are read from `PLUGLMS_*` variables and fall back to defaults
-(`APP_PORT=8080`, DB `pluglms`/`pluglms` on `127.0.0.1:5432` with a generated
-password). A destructive action (remove, restore) additionally needs
-`PLUGLMS_CONFIRM_DESTRUCTIVE=yes`.
+(`APP_PORT=8080` — or the first free port when it is busy, DB
+`pluglms`/`pluglms` on `127.0.0.1:5432` with a generated password,
+certificate notices without an email). A destructive action (remove, restore)
+additionally needs `PLUGLMS_CONFIRM_DESTRUCTIVE=yes`.
 
 Useful flags: `--dry-run` (show the plan, change nothing), `--tag vX.Y.Z`
 (pin a release), `--offline /path/to/PlugLMS-vX.Y.Z.zip` (install without

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 1.0.1
+# pluglms-deploy-version: 1.0.2
 # =============================================================================
 #  PlugLMS — one-line host installer and service menu (no Docker on the host)
 #
@@ -17,7 +17,7 @@
 set -Eeuo pipefail
 umask 027
 
-SCRIPT_VERSION="1.0.1"
+SCRIPT_VERSION="1.0.2"
 
 # Used before project.conf exists (piped mode: curl … | bash). Keep in sync
 # with REPO_RAW_BASE in scripts/project.conf.
@@ -227,8 +227,12 @@ questions() {
     PUBLIC_HOST="$(detect_public_ip)"
   fi
   tls_ask_mode
-  [ "${TLS_MODE}" = "letsencrypt" ] && ask "TLS_EMAIL" "Email for certificate notices" "-" is_email
+  [ "${TLS_MODE}" = "letsencrypt" ] && ask "TLS_EMAIL" "Email for certificate notices (empty = none)" "-" is_email
 
+  if ! port_free "${APP_PORT}" && [ -z "${PLUGLMS_APP_PORT:-}" ]; then
+    warn "Port ${APP_PORT} is busy — the default below is the first free port."
+    APP_PORT="$(first_free_port "${APP_PORT}")"
+  fi
   ask "APP_PORT" "Internal app port" "${APP_PORT}" is_port
   export APP_PORT
   # Read by the runtime/nginx/systemd libraries when sourced (SC2034: cross-file).

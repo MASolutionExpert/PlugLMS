@@ -25,17 +25,24 @@ tls_letsencrypt() {
   # shellcheck disable=SC2086
   for d in ${domains//,/ }; do dargs+=" -d ${d}"; done
   local email=""
-  ask "TLS_EMAIL" "Email for Let's Encrypt expiry notices" "-" is_email
-  email="${TLS_EMAIL}"
+  # install.sh asks this question first; only ask when it was not answered.
+  [ -n "${TLS_EMAIL:-}" ] || ask "TLS_EMAIL" "Email for Let's Encrypt expiry notices (empty = none)" "-" is_email
+  email="${TLS_EMAIL:-}"
   info "Requesting a Let's Encrypt certificate for:${dargs}"
+  local email_flag="--register-unsafely-without-email"
+  local email_args=("--register-unsafely-without-email")
+  if [ -n "${email}" ]; then
+    email_flag="-m ${email}"
+    email_args=("-m" "${email}")
+  fi
   if [ "${DRY_RUN:-0}" = "1" ]; then
-    printf '%b[dry-run]%b certbot --nginx%b -m %s --agree-tos --redirect --non-interactive\n' \
-      "${C_DIM}" "${C_RESET}" "${dargs}" "${email}"
+    printf '%b[dry-run]%b certbot --nginx%b %s --agree-tos --redirect --non-interactive\n' \
+      "${C_DIM}" "${C_RESET}" "${dargs}" "${email_flag}"
     return 0
   fi
   # Intentional word splitting: dargs is a list of -d <domain> pairs.
   # shellcheck disable=SC2086
-  certbot --nginx ${dargs} -m "${email}" --agree-tos --redirect --non-interactive \
+  certbot --nginx ${dargs} "${email_args[@]}" --agree-tos --redirect --non-interactive \
     || die "certbot failed. Check that the domain's DNS A record points at this server and that port 80 is reachable from the internet; then re-run 'pluglms-deploy' → option 3 (Restart) or re-run the installer."
   tls_check_timer
 }
@@ -114,5 +121,13 @@ first_domain() {
 }
 
 is_email() {
-  printf '%s' "${1:-}" | grep -qE '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'
+  # is_email <value> — empty is valid: the email is optional (cert notices).
+  local e="${1:-}"
+  REPLY_HINT=""
+  [ -n "${e}" ] || return 0
+  if ! printf '%s' "${e}" | grep -qE '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'; then
+    REPLY_HINT="expected a name like admin@example.com, or press Enter to skip"
+    return 1
+  fi
+  return 0
 }

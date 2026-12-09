@@ -40,7 +40,15 @@ ask() {
       IFS= read -r __answer < "$(tty_in)" || __answer=""
     fi
     __answer="${__answer%%$'\r'}"
-    [ -n "${__answer}" ] || __answer="${__def}"
+    if [ "${__def}" = "-" ]; then
+      # Sentinel default: the question is optional. Empty stays empty, and a
+      # lone "-", "none", "no", "skip" or "n/a" also means "no value".
+      case "${__answer}" in
+        ""|-|[Nn]one|[Nn]o|[Ss]kip|n/a|N/A) __answer="" ;;
+      esac
+    else
+      [ -n "${__answer}" ] || __answer="${__def}"
+    fi
     if [ -n "${__validator}" ] && ! "${__validator}" "${__answer}"; then
       warn "Invalid value${REPLY_HINT:+: ${REPLY_HINT}}. Try again."
       REPLY_HINT=""

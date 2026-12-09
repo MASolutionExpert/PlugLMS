@@ -70,3 +70,16 @@ port_free() {
     ! (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null
   fi
 }
+
+first_free_port() {
+  # first_free_port <start> — first free port above <start> (≤ 100 tries);
+  # echoes <start> back when the whole range is busy, so the caller keeps its
+  # default and the user decides.
+  local start="$1" i p
+  for i in $(seq 1 100); do
+    p=$((start + i))
+    [ "${p}" -le 65535 ] || break
+    if port_free "${p}"; then printf '%s\n' "${p}"; return 0; fi
+  done
+  printf '%s\n' "${start}"
+}

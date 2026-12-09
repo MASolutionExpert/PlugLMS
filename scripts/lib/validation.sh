@@ -111,7 +111,8 @@ is_path() {
   local p="${1:-}"
   REPLY_HINT=""
   case "${p}" in
-    ''|/) REPLY_HINT="refusing the root path"; return 1 ;;
+    '') REPLY_HINT="a path is required here"; return 1 ;;
+    /) REPLY_HINT="refusing the root path"; return 1 ;;
     *[\\\"]*) REPLY_HINT="quotes and backslashes are not allowed"; return 1 ;;
   esac
   case "${p}" in /*) return 0 ;; *) REPLY_HINT="must be an absolute path"; return 1 ;; esac

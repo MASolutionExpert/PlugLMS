@@ -296,3 +296,61 @@ FAKE
   grep -q "/main/scripts/lib/log.sh" "${T}/urls.log"
   rm -rf "${T}"
 }
+
+@test "is_email: valid address or empty (optional), rejects junk" {
+  source "${LIB}/tls.sh"
+  # Regression: with the '-' (none) default the question used to reject every
+  # answer except a real email — a dead end when the user wants no email.
+  is_email "admin@example.com"
+  is_email ""
+  ! is_email "not-an-email"
+  ! is_email "a@b"
+  [ -n "${REPLY_HINT}" ]
+}
+
+@test "ask: a '-' default is optional — empty/none answers stay empty" {
+  source "${LIB}/prompts.sh"
+  source "${LIB}/tls.sh"   # is_email
+  TLS_EMAIL=""
+  ask "TLS_EMAIL" "Email for certificate notices (empty = none)" "-" is_email
+  [ -z "${TLS_EMAIL}" ]
+}
+
+@test "ask: a '-' default normalizes '-' and 'none' to empty" {
+  source "${LIB}/prompts.sh"
+  source "${LIB}/tls.sh"   # is_email
+  # The '-' sentinel normalization also applies to the default answer in
+  # non-interactive mode (bats has no TTY, so ask takes the default).
+  TLS_EMAIL="-"
+  ask "TLS_EMAIL" "Email" "-" is_email
+  [ -z "${TLS_EMAIL}" ]
+}
+
+@test "tls_letsencrypt dry-run: no email uses --register-unsafely-without-email" {
+  source "${LIB}/log.sh"
+  source "${LIB}/tls.sh"
+  DRY_RUN=1
+  TLS_EMAIL=""
+  run tls_letsencrypt "lms.example.com"
+  [ "$status" -eq 0 ]
+  [[ "${output}" == *"--register-unsafely-without-email"* ]]
+}
+
+@test "tls_letsencrypt dry-run: an email is passed with -m, asked only once" {
+  source "${LIB}/log.sh"
+  source "${LIB}/tls.sh"
+  DRY_RUN=1
+  TLS_EMAIL="admin@example.com"
+  run tls_letsencrypt "lms.example.com"
+  [ "$status" -eq 0 ]
+  [[ "${output}" == *"-m admin@example.com"* ]]
+  [[ "${output}" != *"expiry notices"* ]]   # no re-prompt when already answered
+}
+
+@test "first_free_port returns the first free port above a busy start" {
+  source "${LIB}/packages.sh"
+  port_free() { [ "$1" -ge 46003 ]; }   # 46001 and 46002 busy
+  [ "$(first_free_port 46000)" = "46003" ]
+  port_free() { return 1; }            # nothing free in range
+  [ "$(first_free_port 46000)" = "46000" ]
+}
