@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.1.0
+# pluglms-deploy-version: 2.2.0
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.1.0"
+SCRIPT_VERSION="2.2.0"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -289,7 +289,7 @@ services:
       retries: 10
 
   migrate:
-    image: ${TOOLS_IMAGE}
+    image: ${TOOLS_IMAGE}:${IMAGE_TAG}
     depends_on:
       db:
         condition: service_healthy
@@ -351,6 +351,7 @@ write_env_file() {
 IMAGE_TAG=latest
 DB_IMAGE=${DB_IMAGE}
 TOOLS_IMAGE=${TOOLS_IMAGE}
+APP_IMAGE=${APP_IMAGE}
 
 POSTGRES_USER=pluglms
 POSTGRES_DB=pluglms
@@ -381,7 +382,7 @@ ENV_EOF
   else
     # Fill in any missing keys on upgrade (existing values are preserved).
     local key
-    for key in IMAGE_TAG DB_IMAGE TOOLS_IMAGE POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD \
+    for key in IMAGE_TAG DB_IMAGE TOOLS_IMAGE APP_IMAGE POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD \
                APP_BIND APP_PORT APP_ORIGIN \
                JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER \
                SUPER_ADMIN_USERNAME SUPER_ADMIN_PASSWORD_ENCRYPTED SUPER_ADMIN_PHONE \
@@ -391,6 +392,7 @@ ENV_EOF
         case "$key" in
           DB_IMAGE) env_set "$target" "$key" "$DB_IMAGE" ;;
           TOOLS_IMAGE) env_set "$target" "$key" "$TOOLS_IMAGE" ;;
+          APP_IMAGE) env_set "$target" "$key" "$APP_IMAGE" ;;
           POSTGRES_PASSWORD|JWT_ACCESS_SECRET|JWT_REFRESH_SECRET) env_set "$target" "$key" "$(gen_secret 32)" ;;
           SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
           OTP_PEPPER) env_set "$target" "$key" "$(gen_secret 24)" ;;
@@ -459,7 +461,7 @@ preflight_docker() {
 encrypt_super_admin_password() {
   local pw="$1" out enc
   info "Encrypting the super-admin password (never stored in plain text) ..."
-  out="$(compose run --rm --entrypoint node -e "NEW_SUPER_ADMIN_PASSWORD=${pw}" tools scripts/rotate-super-admin-password.js --encrypt-only 2>&1)" || {
+  out="$(compose run --rm --entrypoint node -e "NEW_SUPER_ADMIN_PASSWORD=${pw}" migrate scripts/rotate-super-admin-password.js --encrypt-only 2>&1)" || {
     printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
     fail "Password encryption failed. The install stopped so no plain password is stored."
   }
@@ -485,6 +487,8 @@ Options:
   --cert-email ADDR   Let's Encrypt email          (env PLUGLMS_CERT_EMAIL)
   --admin-user NAME   Super-admin username         (env PLUGLMS_ADMIN_USER, default superadmin)
   --admin-phone NUM   Super-admin phone            (env PLUGLMS_ADMIN_PHONE)
+  --admin-password PW Super-admin password; empty = generate one
+                      (env PLUGLMS_ADMIN_PASSWORD)
   -h, --help          Show this help
 
 Without a terminal the install never asks: it uses the flags, environment
@@ -495,7 +499,7 @@ IUSAGE_EOF
 
 cmd_install() {
   NONINTERACTIVE="${NONINTERACTIVE:-0}"
-  FLAG_PORT="" FLAG_DOMAIN="" FLAG_HTTPS="" FLAG_ADMIN_USER="" FLAG_ADMIN_PHONE="" FLAG_CERT_EMAIL=""
+  FLAG_PORT="" FLAG_DOMAIN="" FLAG_HTTPS="" FLAG_ADMIN_USER="" FLAG_ADMIN_PHONE="" FLAG_CERT_EMAIL="" FLAG_ADMIN_PASSWORD=""
 
   local arg
   while [ $# -gt 0 ]; do
@@ -514,6 +518,8 @@ cmd_install() {
       --admin-user=*)   FLAG_ADMIN_USER="${1#*=}" ;;
       --admin-phone)    FLAG_ADMIN_PHONE="${2:-}"; shift ;;
       --admin-phone=*)  FLAG_ADMIN_PHONE="${1#*=}" ;;
+      --admin-password) FLAG_ADMIN_PASSWORD="${2:-}"; shift ;;
+      --admin-password=*) FLAG_ADMIN_PASSWORD="${1#*=}" ;;
       *)                err "Unknown option: $1"; install_usage >&2; return 1 ;;
     esac
     shift
@@ -525,12 +531,13 @@ cmd_install() {
   init_prompt_io
 
   # Configuration order: flag > env var > existing .env > default.
-  local port domain https admin_user admin_phone cert_email
+  local port domain https admin_user admin_phone cert_email admin_pw pw_generated=0
   port="$(pick_value "$FLAG_PORT" "${PLUGLMS_PORT:-}" "$(env_get "$ENV_FILE" "APP_PORT")" "$DEFAULT_PORT")"
   domain="$(pick_value "$FLAG_DOMAIN" "${PLUGLMS_DOMAIN:-}" "$(env_get "$ENV_FILE" "APP_DOMAIN")" "")"
   admin_user="$(pick_value "$FLAG_ADMIN_USER" "${PLUGLMS_ADMIN_USER:-}" "$(env_get "$ENV_FILE" "SUPER_ADMIN_USERNAME")" "$DEFAULT_USER")"
   admin_phone="$(pick_value "$FLAG_ADMIN_PHONE" "${PLUGLMS_ADMIN_PHONE:-}" "$(env_get "$ENV_FILE" "SUPER_ADMIN_PHONE")" "")"
   cert_email="$(pick_value "$FLAG_CERT_EMAIL" "${PLUGLMS_CERT_EMAIL:-}" "")"
+  admin_pw="$(pick_value "$FLAG_ADMIN_PASSWORD" "${PLUGLMS_ADMIN_PASSWORD:-}")"
   https="${FLAG_HTTPS:-${PLUGLMS_HTTPS:-$(env_get "$ENV_FILE" "APP_TLS")}}"
   if [ -z "$https" ]; then
     if [ -n "$domain" ]; then https="y"; else https="n"; fi
@@ -561,6 +568,9 @@ cmd_install() {
     fi
     prompt_text admin_user "Super-admin username" "$admin_user"
     prompt_text admin_phone "Super-admin phone (optional, for SMS login)" "$admin_phone"
+    if [ -z "$admin_pw" ]; then
+      prompt_text admin_pw "Super-admin password (empty = generate a strong one)" "" secret
+    fi
     echo ""
   else
     info "No terminal detected. Continuing without questions."
@@ -569,13 +579,13 @@ cmd_install() {
 
   info "Configuration: port=${port} domain=${domain:-none} https=${https} admin=${admin_user}"
 
-  local origin app_bind=""
-  local admin_pw has_pw
+  local origin app_bind="" has_pw
   has_pw="$(env_get "$ENV_FILE" "SUPER_ADMIN_PASSWORD_ENCRYPTED")"
-  if [ -n "$has_pw" ]; then
+  if [ -z "$admin_pw" ] && [ -n "$has_pw" ]; then
     admin_pw=""   # A password is already set; keep it so installs are repeatable.
-  else
+  elif [ -z "$admin_pw" ]; then
     admin_pw="$(gen_secret 12)"
+    pw_generated=1
   fi
 
   # Derived values
@@ -613,11 +623,18 @@ cmd_install() {
   register_secret "$(env_get "$ENV_FILE" "JWT_REFRESH_SECRET")"
   register_secret "$(env_get "$ENV_FILE" "SETTINGS_ENCRYPTION_KEY")"
   register_secret "$(env_get "$ENV_FILE" "OTP_PEPPER")"
+  [ -n "$admin_pw" ] && register_secret "$admin_pw"
 
   preflight_docker
 
+  # Pin the image tag to the newest release before pulling, so the app and
+  # the tools (migrate) image always come from the same release.
+  local rel_tag
+  rel_tag="$(fetch_latest_tag 2>/dev/null || true)"
+  [ -n "$rel_tag" ] && env_set "$ENV_FILE" "IMAGE_TAG" "$(strip_v "$rel_tag")"
+
   info "Pulling images (this can take a few minutes) ..."
-  run_silent "docker compose pull" compose pull db tools app
+  run_silent "docker compose pull" compose pull db migrate app
 
   if [ -n "$admin_pw" ]; then
     encrypt_super_admin_password "$admin_pw"
@@ -636,14 +653,13 @@ cmd_install() {
 
   install_global_command
 
-  # Record the deployed tag for future updates.
-  local installed_tag
-  installed_tag="$(fetch_latest_tag 2>/dev/null || true)"
-  [ -n "$installed_tag" ] || installed_tag="latest"
-  env_set "$ENV_FILE" "IMAGE_TAG" "$(strip_v "$installed_tag")"
-  run_silent "apply pinned tag" compose up -d
-
-  print_success_frame "$admin_pw" "$port" "$origin"
+  if [ "$pw_generated" -eq 1 ]; then
+    print_success_frame "$admin_pw" "$port" "$origin"
+  elif [ -n "$admin_pw" ]; then
+    print_success_frame "" "$port" "$origin" "the one you chose — not repeated here"
+  else
+    print_success_frame "" "$port" "$origin"
+  fi
   log_line "install done"
 }
 
@@ -864,7 +880,7 @@ cmd_self_update() {
 # ============================================================
 
 print_success_frame() {
-  local pw="$1" port="$2" origin="$3"
+  local pw="$1" port="$2" origin="$3" pw_note="${4:-}"
   echo ""
   printf '%b\n' "${C_GREEN}${C_BOLD}+------------------------------------------------------+${C_RESET}"
   printf '%b\n' "${C_GREEN}${C_BOLD}|            PlugLMS installed successfully            |${C_RESET}"
@@ -873,6 +889,8 @@ print_success_frame() {
   printf '%b\n' "  User    : ${C_BOLD}$(env_get "$ENV_FILE" "SUPER_ADMIN_USERNAME")${C_RESET}"
   if [ -n "$pw" ]; then
     printf '%b\n' "  Password: ${C_BOLD}${pw}${C_RESET}  ${C_YELLOW}(shown once — save it now)${C_RESET}"
+  elif [ -n "$pw_note" ]; then
+    printf '%b\n' "  Password: ${C_BOLD}(${pw_note})${C_RESET}"
   else
     printf '%b\n' "  Password: ${C_BOLD}(unchanged — kept from the previous install)${C_RESET}"
   fi

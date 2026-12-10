@@ -102,11 +102,34 @@ lib() {
   f="${d}/docker-compose.yml"
   grep -q 'image: ${DB_IMAGE}' "$f"
   grep -q 'image: ${APP_IMAGE}:${IMAGE_TAG}' "$f"
+  grep -q 'image: ${TOOLS_IMAGE}:${IMAGE_TAG}' "$f"
   grep -q 'service_completed_successfully' "$f"
   grep -q 'service_healthy' "$f"
   grep -q '"${APP_BIND}${APP_PORT}:8080"' "$f"
   grep -q 'pg_isready' "$f"
   chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "env template and upgrade path both provide APP_IMAGE" {
+  d="$(mktemp -d)"
+  lib "write_env_file '${d}'"
+  grep -q '^APP_IMAGE=ghcr.io/' "${d}/.env"
+  printf 'IMAGE_TAG=latest\n' > "${d}/.env"
+  lib "write_env_file '${d}'"
+  grep -q '^APP_IMAGE=ghcr.io/' "${d}/.env"
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "install --help documents the admin password option" {
+  run bash -c 'cat scripts/deploy.sh | bash -s -- install --help'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--admin-password"* ]]
+}
+
+@test "prompt_text secret with no terminal keeps the default and exits 0" {
+  run lib 'init_prompt_io; prompt_text out "Password" mysecret secret; printf "%s" "$out"'
+  [ "$status" -eq 0 ]
+  [ "$output" = "mysecret" ]
 }
 
 @test "release JSON tag_name extraction matches fetch_latest_tag" {

@@ -18,6 +18,7 @@ The script:
    `install --yes` skips every question. Without a terminal (panels, CI, closed stdin) the
    install never asks and never fails on input: it uses flags, then environment variables
    (`PLUGLMS_PORT`, `PLUGLMS_DOMAIN`, `PLUGLMS_HTTPS`, `PLUGLMS_ADMIN_USER`, `PLUGLMS_ADMIN_PHONE`,
+   `PLUGLMS_ADMIN_PASSWORD`,
    `PLUGLMS_CERT_EMAIL`), then the existing `/opt/pluglms/.env`, then the defaults, and prints the chosen
    configuration. Prompts read `/dev/tty`, so piping through `curl | bash` stays safe.
 3. Writes `/opt/pluglms/docker-compose.yml` (stack: db + one-shot migrate/seed + app) and
@@ -49,7 +50,7 @@ Running it again when the server is already current does nothing.
 
 | Command | Action |
 | ------- | ------ |
-| `install [options]` | Full install; interactive only when a terminal exists. Options: `--yes`, `--port`, `--domain`, `--https`/`--no-https`, `--cert-email`, `--admin-user`, `--admin-phone` (see `install --help`) |
+| `install [options]` | Full install; interactive only when a terminal exists. Options: `--yes`, `--port`, `--domain`, `--https`/`--no-https`, `--cert-email`, `--admin-user`, `--admin-phone`, `--admin-password` (see `install --help`) |
 | `update` | Backup → newest release tag → pull → recreate → health check |
 | `status` | Container list + health check |
 | `logs` | Follow the app container logs |
