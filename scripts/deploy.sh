@@ -18,7 +18,6 @@ set -o pipefail
 
 SCRIPT_VERSION="2.0.0"
 
-APP_NAME="pluglms"
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
 LOG_FILE="${LOG_DIR}/deploy.log"
@@ -29,6 +28,8 @@ SELF_PATH="${INSTALL_DIR}/deploy.sh"
 GLOBAL_CMD="/usr/local/bin/pluglms-deploy"
 
 GHCR_OWNER="masolutionexpert"
+# Used inside the quoted compose heredoc below; shellcheck cannot see it.
+# shellcheck disable=SC2034
 APP_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms"
 TOOLS_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms-tools"
 DB_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms-postgres:16-alpine"
@@ -468,7 +469,8 @@ cmd_install() {
 
   local port="${DEFAULT_PORT}" domain="" https="n" admin_user="${DEFAULT_USER}" admin_phone="" cert_email=""
   local origin app_bind=""
-  local admin_pw="$(gen_secret 12)"
+  local admin_pw
+  admin_pw="$(gen_secret 12)"
 
   if [ "$NONINTERACTIVE" -eq 1 ]; then
     info "Non-interactive install with default values."
@@ -553,7 +555,8 @@ cmd_install() {
 }
 
 setup_tls() {
-  local domain="$1" email="$2" port="${3:-80}" email_args=""
+  local domain="$1" email="$2" port="${3:-80}"
+  local email_args=()
   info "Setting up nginx and HTTPS for ${domain} ..."
   export DEBIAN_FRONTEND=noninteractive
   run_silent "install nginx+certbot" as_root bash -c "apt-get update -qq && apt-get install -y -qq nginx certbot python3-certbot-nginx"
@@ -579,11 +582,11 @@ NGINX_EOF"
   as_root nginx -t || return 1
   as_root systemctl reload nginx || as_root systemctl restart nginx || return 1
   if [ -n "$email" ]; then
-    email_args="-m ${email} --no-eff-email"
+    email_args=(-m "$email" --no-eff-email)
   else
-    email_args="--register-unsafely-without-email"
+    email_args=(--register-unsafely-without-email)
   fi
-  run_silent "certbot" as_root certbot --nginx -d "$domain" --non-interactive --agree-tos $email_args
+  run_silent "certbot" as_root certbot --nginx -d "$domain" --non-interactive --agree-tos "${email_args[@]}"
   info "HTTPS is set up for https://${domain}"
 }
 
@@ -707,7 +710,9 @@ cmd_remove() {
   info "Stopping and removing containers and data ..."
   run_silent "docker compose down -v" compose down -v --remove-orphans
   as_root rm -f /etc/nginx/sites-enabled/pluglms /etc/nginx/sites-available/pluglms
-  as_root nginx -t >/dev/null 2>&1 && as_root systemctl reload nginx >/dev/null 2>&1 || true
+  if as_root nginx -t >/dev/null 2>&1; then
+    as_root systemctl reload nginx >/dev/null 2>&1 || true
+  fi
   as_root rm -rf "$INSTALL_DIR"
   as_root rm -f "$GLOBAL_CMD"
   info "PlugLMS was removed from this server."

@@ -57,7 +57,7 @@ lib() {
 }
 
 @test "mask_text hides registered secrets" {
-  out="$(lib 'register_secret hunter2; register_secret s3cret; mask_text "pw=hunter2 and s3cret here")'
+  out="$(lib 'register_secret hunter2; register_secret s3cret; mask_text "pw=hunter2 and s3cret here"')"
   [ "$out" = "pw=**** and **** here" ]
 }
 
@@ -68,9 +68,11 @@ lib() {
 }
 
 @test "version_gt compares versions" {
-  lib 'version_gt 0.2.0-alpha.31 0.2.0-alpha.30'
-  lib 'version_gt 0.2.0-alpha.31 latest_check_not_needed' && skip "string compare path"
+  run lib 'version_gt 0.2.0-alpha.31 0.2.0-alpha.30'
+  [ "$status" -eq 0 ]
   run lib 'version_gt 0.2.0-alpha.30 0.2.0-alpha.31'
+  [ "$status" -ne 0 ]
+  run lib 'version_gt 0.2.0-alpha.31 0.2.0-alpha.31'
   [ "$status" -ne 0 ]
 }
 
@@ -107,13 +109,15 @@ lib() {
   chmod -R u+w "$d" && rm -rf "$d"
 }
 
-@test "fetch_latest_tag parses tag_name from a release JSON" {
-  out="$(lib '
-fetch_latest_tag() {
-  local json="[{\"tag_name\": \"v0.2.0-alpha.31\", \"draft\": false}]"
-  printf "%s" "$json" | sed -n "s/^[[:space:]]*\"tag_name\":[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -1
-}
-fetch_latest_tag')"
+@test "release JSON tag_name extraction matches fetch_latest_tag" {
+  json='[
+  {
+    "url": "https://api.github.com/example",
+    "tag_name": "v0.2.0-alpha.31",
+    "draft": false
+  }
+]'
+  out="$(printf '%s\n' "$json" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
   [ "$out" = "v0.2.0-alpha.31" ]
 }
 
