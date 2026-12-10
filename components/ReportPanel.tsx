@@ -142,29 +142,24 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
   }
 
   return (
-    <Card
-      title="گزارش حضور و امتیاز"
-      style={{ marginBottom: 16 }}
-      extra={
-        <Space>
+    <Card title="گزارش حضور و امتیاز" style={{ marginBottom: 16 }}>
+      <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <div className="toolbar toolbar-between" style={{ marginBottom: 0 }}>
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load(cursor)}>
             به‌روزرسانی
           </Button>
           {can('reports.export') ? (
-            <Space>
+            <div className="toolbar">
               <Button icon={<DownloadOutlined />} onClick={() => exportReport('csv')}>
                 خروجی CSV
               </Button>
               <Button type="primary" icon={<DownloadOutlined />} onClick={() => exportReport('xlsx')}>
                 خروجی اکسل
               </Button>
-            </Space>
+            </div>
           ) : null}
-        </Space>
-      }
-    >
-      <Space direction="vertical" style={{ width: '100%' }} size="middle">
-        <Descriptions column={3} size="small" bordered>
+        </div>
+        <Descriptions column={{ xs: 1, sm: 2, lg: 3 }} size="small" bordered>
           <Descriptions.Item label="شرکت‌کنندگان">{report.summary.participants}</Descriptions.Item>
           <Descriptions.Item label="حاضر">
             <Tag color="green">{report.summary.attended}</Tag>
@@ -180,10 +175,16 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
         {report.rows.length === 0 ? (
           <Alert type="info" showIcon message="هنوز شرکت‌کننده‌ای در این دوره ثبت نشده است." />
         ) : (
-          <Table rowKey="userId" columns={columns} dataSource={report.rows} pagination={false} />
+          <Table
+            rowKey="userId"
+            columns={columns}
+            dataSource={report.rows}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+          />
         )}
 
-        <Space>
+        <Space wrap>
           <Button onClick={prevPage} disabled={cursorStack.length <= 1} loading={loading}>
             صفحه قبلی
           </Button>

@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import { useParams } from 'next/navigation';
-import { Button, Card, Input, Space, Typography, message } from 'antd';
+import { Button, Input, Space, Typography, message } from 'antd';
 import { PhoneOutlined } from '@ant-design/icons';
 import { api } from '@/lib/api-client';
+import BrandMark from '@/components/BrandMark';
 
 const { Title, Text } = Typography;
 
@@ -35,19 +36,22 @@ export default function JoinPage() {
   };
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'linear-gradient(135deg, #1677ff15, #722ed115)',
-        padding: 16,
-      }}
-    >
-      <Card style={{ width: 420 }}>
+    <div className="auth-screen">
+      <div
+        style={{
+          width: '100%',
+          maxWidth: 400,
+          background: 'var(--surface)',
+          borderRadius: 16,
+          padding: '32px 24px',
+          boxShadow: '0 8px 28px rgba(28, 43, 39, 0.12)',
+        }}
+      >
         <Space direction="vertical" size="large" style={{ width: '100%' }}>
           <div style={{ textAlign: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+              <BrandMark size={44} />
+            </div>
             <Title level={4} style={{ marginBottom: 4 }}>
               ورود به کلاس آنلاین
             </Title>
@@ -60,13 +64,14 @@ export default function JoinPage() {
             value={phone}
             onChange={(event) => setPhone(event.target.value)}
             dir="ltr"
+            inputMode="tel"
             onPressEnter={join}
           />
           <Button type="primary" size="large" block loading={joining} onClick={join}>
             ورود به کلاس
           </Button>
         </Space>
-      </Card>
+      </div>
     </div>
   );
 }

@@ -2,15 +2,15 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Button, Card, Empty, Layout, Space, Tabs, Tag, Typography, message } from 'antd';
-import { LogoutOutlined, PlayCircleOutlined, FileTextOutlined } from '@ant-design/icons';
+import { Button, Card, Empty, Grid, Space, Spin, Tabs, Tag, Typography, message } from 'antd';
+import { PlayCircleOutlined, FileTextOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '@/lib/api-client';
-import { can, clearSession, getSession, type SessionUser } from '@/lib/session';
+import { clearSession, getSession, type SessionUser } from '@/lib/session';
 import ParticipantExamPanel from '@/components/ParticipantExamPanel';
+import AppHeader from '@/components/AppHeader';
 
-const { Header, Content } = Layout;
-const { Title, Text } = Typography;
+const { Text, Title } = Typography;
 
 interface MyCourse {
   id: number;
@@ -34,6 +34,7 @@ function apiErrorMessage(error: unknown, fallback: string): string {
 
 export default function MyCoursesPage() {
   const router = useRouter();
+  const screens = Grid.useBreakpoint();
   const [user, setUser] = useState<SessionUser | null>(null);
   const [courses, setCourses] = useState<MyCourse[]>([]);
   const [loading, setLoading] = useState(false);
@@ -81,26 +82,20 @@ export default function MyCoursesPage() {
   if (!user) return null;
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Header style={{ background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Title level={4} style={{ margin: 0 }}>
-          دوره‌های من
-        </Title>
-        <Space>
-          <Text type="secondary">{user.fullName}</Text>
-          <Button type="text" icon={<LogoutOutlined />} onClick={logout}>
-            خروج
-          </Button>
-        </Space>
-      </Header>
-      <Content style={{ padding: 24 }}>
-        <Tabs
-          items={[
-            {
-              key: 'courses',
-              label: 'دوره‌های من',
-              children:
-                courses.length === 0 && !loading ? (
+    <div style={{ minHeight: '100dvh' }}>
+      <AppHeader userName={user.fullName} onLogout={logout} />
+      <main className="page-pad">
+        <div className="app-content">
+          <Tabs
+            items={[
+              {
+                key: 'courses',
+                label: 'دوره‌های من',
+                children: loading && courses.length === 0 ? (
+                  <div style={{ textAlign: 'center', padding: '48px 0' }}>
+                    <Spin />
+                  </div>
+                ) : courses.length === 0 ? (
                   <Empty description="هنوز در هیچ دوره‌ای ثبت نشده‌اید" />
                 ) : (
                   <Space direction="vertical" size="middle" style={{ width: '100%' }}>
@@ -108,42 +103,59 @@ export default function MyCoursesPage() {
                       const status = STATUS_LABEL[course.status] ?? { text: course.status, color: 'default' };
                       return (
                         <Card key={course.id} loading={loading}>
-                          <Space direction="vertical" style={{ width: '100%' }}>
-                            <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                              <Title level={5} style={{ margin: 0 }}>
-                                {course.title}
-                              </Title>
-                              <Tag color={status.color}>{status.text}</Tag>
-                            </Space>
-                            {course.description ? <Text type="secondary">{course.description}</Text> : null}
-                            <Text type="secondary">
-                              شروع: {course.startsAt ? dayjs(course.startsAt).format('YYYY/MM/DD HH:mm') : '—'}
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              marginBottom: 8,
+                            }}
+                          >
+                            <Title level={5} style={{ margin: 0 }}>
+                              {course.title}
+                            </Title>
+                            <Tag color={status.color}>{status.text}</Tag>
+                          </div>
+                          {course.description ? (
+                            <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
+                              {course.description}
                             </Text>
-                            <Button
-                              type="primary"
-                              icon={<PlayCircleOutlined />}
-                              disabled={!course.canJoin}
-                              loading={joiningId === course.id}
-                              onClick={() => void join(course.id)}
-                            >
-                              ورود به کلاس
-                            </Button>
-                          </Space>
+                          ) : null}
+                          <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+                            شروع: {course.startsAt ? dayjs(course.startsAt).format('YYYY/MM/DD HH:mm') : '—'}
+                          </Text>
+                          <Button
+                            type="primary"
+                            icon={<PlayCircleOutlined />}
+                            block={!screens.sm}
+                            disabled={!course.canJoin}
+                            loading={joiningId === course.id}
+                            onClick={() => void join(course.id)}
+                          >
+                            ورود به کلاس
+                          </Button>
                         </Card>
                       );
                     })}
                   </Space>
                 ),
-            },
-            // The participant exam-taking flow (phase 5 closes the phase 3 participant-side gap).
-            {
-              key: 'exams',
-              label: <span><FileTextOutlined /> آزمون‌های من</span>,
-              children: <ParticipantExamPanel />,
-            },
-          ]}
-        />
-      </Content>
-    </Layout>
+              },
+              // The participant exam-taking flow (phase 5 closes the phase 3 participant-side gap).
+              {
+                key: 'exams',
+                label: (
+                  <span>
+                    <FileTextOutlined /> آزمون‌های من
+                  </span>
+                ),
+                children: <ParticipantExamPanel />,
+              },
+            ]}
+          />
+        </div>
+      </main>
+    </div>
   );
 }

@@ -110,19 +110,26 @@ export default function UsersPanel() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
+      <div className="toolbar toolbar-between">
         <Text type="secondary">کاربران سازمانی، نقش‌ها و دسترسی‌ها</Text>
-        <Space>
+        <div className="toolbar">
           <Button icon={<ReloadOutlined />} onClick={() => void load()}>
             به‌روزرسانی
           </Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
             افزودن کاربر
           </Button>
-        </Space>
-      </Space>
+        </div>
+      </div>
 
-      <Table rowKey="id" columns={columns} dataSource={rows} loading={loading} pagination={{ pageSize: 20 }} />
+      <Table
+        rowKey="id"
+        columns={columns}
+        dataSource={rows}
+        loading={loading}
+        pagination={{ pageSize: 20 }}
+        scroll={{ x: 'max-content' }}
+      />
 
       <Modal
         title="افزودن کاربر"

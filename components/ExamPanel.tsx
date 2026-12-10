@@ -417,22 +417,17 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
   }
 
   return (
-    <Card
-      title={<span><QuestionCircleOutlined /> آزمون: {exam.title}</span>}
-      style={{ marginBottom: 16 }}
-      extra={
-        <Space>
+    <Card title={<span><QuestionCircleOutlined /> آزمون: {exam.title}</span>} style={{ marginBottom: 16 }}>
+      <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <div className="toolbar toolbar-between" style={{ marginBottom: 0 }}>
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void reloadCurrentPages()}>
             به‌روزرسانی
           </Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={openQuestion}>
             سؤال جدید
           </Button>
-        </Space>
-      }
-    >
-      <Space direction="vertical" style={{ width: '100%' }} size="middle">
-        <Descriptions column={2} size="small" bordered>
+        </div>
+        <Descriptions column={{ xs: 1, sm: 2 }} size="small" bordered>
           <Descriptions.Item label="وضعیت">
             <Select
               value={exam.status}
@@ -458,10 +453,16 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
         {exam.questionsPage.total === 0 ? (
           <Alert type="info" showIcon message="هنوز سؤالی اضافه نشده است؛ با دکمه «سؤال جدید» شروع کنید." />
         ) : (
-          <Table rowKey="id" columns={columns} dataSource={exam.questions} pagination={false} />
+          <Table
+            rowKey="id"
+            columns={columns}
+            dataSource={exam.questions}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+          />
         )}
 
-        <Space>
+        <Space wrap>
           <Button onClick={prevQuestionPage} disabled={questionCursors.length <= 1} loading={loading}>
             صفحه قبلی
           </Button>
@@ -493,9 +494,10 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
               columns={archivedColumns}
               dataSource={exam.archivedQuestions}
               pagination={false}
+              scroll={{ x: 'max-content' }}
               style={{ marginTop: 12 }}
             />
-            <Space style={{ marginTop: 12 }}>
+            <Space wrap style={{ marginTop: 12 }}>
               <Button onClick={prevArchivedPage} disabled={archivedCursors.length <= 1} loading={loading}>
                 صفحه قبلی
               </Button>
@@ -528,9 +530,10 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
               columns={attemptColumns}
               dataSource={exam.attemptRows}
               pagination={false}
+              scroll={{ x: 'max-content' }}
             />
           )}
-          <Space style={{ marginTop: 12 }}>
+          <Space wrap style={{ marginTop: 12 }}>
             <Button onClick={prevAttemptPage} disabled={attemptCursors.length <= 1} loading={loading}>
               صفحه قبلی
             </Button>
@@ -565,7 +568,7 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
           >
             <Input.TextArea rows={2} placeholder="متن سؤال را بنویسید" />
           </Form.Item>
-          <Space size="middle" style={{ width: '100%' }}>
+          <Space size="middle" style={{ width: '100%' }} wrap>
             <Form.Item label="نوع سؤال" name="type" style={{ minWidth: 150 }}>
               <Select
                 onChange={(value) => setSelectedType(value as QuestionType)}
@@ -617,11 +620,11 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
                       : 'فقط یک گزینه صحیح انتخاب کنید.'}
                   </Text>
                   {fields.map((field) => (
-                    <Space key={field.key} style={{ display: 'flex', width: '100%' }} align="center">
+                    <Space key={field.key} style={{ display: 'flex', width: '100%' }} align="center" wrap>
                       <Form.Item
                         name={[field.name, 'label']}
                         rules={[{ required: true, message: 'متن گزینه را وارد کنید' }]}
-                        style={{ flex: 1, marginBottom: 0, minWidth: 260 }}
+                        style={{ flex: '1 1 180px', marginBottom: 0 }}
                       >
                         <Input placeholder={`گزینه ${field.name + 1}`} />
                       </Form.Item>

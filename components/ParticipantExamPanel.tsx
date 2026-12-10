@@ -357,9 +357,9 @@ export default function ParticipantExamPanel() {
         title={<span><FileTextOutlined /> {activeExam?.title} — تلاش {attempt.attemptNumber}</span>}
         style={{ marginBottom: 16 }}
         extra={
-          <Space>
+          <Space wrap size={8}>
             <Tag color={remainingSec !== null && remainingSec <= 60 ? 'red' : 'blue'}>زمان باقی‌مانده: {remainingText}</Tag>
-            <Progress percent={answeredProgress} style={{ width: 120 }} size="small" />
+            <Progress percent={answeredProgress} style={{ width: 'min(120px, 28vw)' }} size="small" />
           </Space>
         }
       >
@@ -396,17 +396,24 @@ export default function ParticipantExamPanel() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
+      <div className="toolbar toolbar-between">
         <Text type="secondary">آزمون‌های فعال در دوره‌هایی که در آن‌ها ثبت‌نام دارید</Text>
         <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
           به‌روزرسانی
         </Button>
-      </Space>
+      </div>
 
       {exams.length === 0 && !loading ? (
         <Empty description="در حال حاضر آزمون فعالی برای شما وجود ندارد" />
       ) : (
-        <Table rowKey="examId" columns={columns} dataSource={exams} loading={loading} pagination={false} />
+        <Table
+          rowKey="examId"
+          columns={columns}
+          dataSource={exams}
+          loading={loading}
+          pagination={false}
+          scroll={{ x: 'max-content' }}
+        />
       )}
 
       <Modal

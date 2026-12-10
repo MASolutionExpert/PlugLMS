@@ -164,12 +164,12 @@ export default function SettingsPanel() {
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+      <div className="toolbar toolbar-between">
         <Text type="secondary">تنظیمات پیامک و وبینار؛ مقادیر حساس رمزنگاری‌شده ذخیره می‌شوند.</Text>
         <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
           به‌روزرسانی
         </Button>
-      </Space>
+      </div>
 
       <Card
         title={
@@ -204,7 +204,7 @@ export default function SettingsPanel() {
           <Form.Item label="شماره برای دریافت پیام آزمایشی" name="testPhone">
             <Input dir="ltr" placeholder="09xxxxxxxxx" />
           </Form.Item>
-          <Space>
+          <Space wrap>
             <Button type="primary" icon={<SaveOutlined />} loading={savingSms} onClick={saveSms}>
               ذخیره تنظیمات پیامک
             </Button>
@@ -240,7 +240,7 @@ export default function SettingsPanel() {
           >
             <Input.Password dir="ltr" placeholder={settings?.plugnmeet.apiSecretConfigured ? '••••••••' : 'API secret'} />
           </Form.Item>
-          <Space>
+          <Space wrap>
             <Button type="primary" icon={<SaveOutlined />} loading={savingPlugnmeet} onClick={savePlugnmeet}>
               ذخیره تنظیمات وبینار
             </Button>
@@ -278,7 +278,7 @@ export default function SettingsPanel() {
           <Text type="secondary">
             کدهای پیامکی منقضی/مصرف‌شده، توکن‌های تازه‌سازی منقضی/لغو‌شده و تلاش‌های آزمون تمام‌شدهٔ قدیمی‌تر از ۹۰ روز پاک می‌شوند. این پاک‌سازی به‌صورت خودکار و دوره‌ای اجرا می‌شود؛ دکمهٔ زیر همان عملیات را اکنون اجرا می‌کند.
           </Text>
-          <Space>
+          <Space wrap>
             <Button icon={<DeleteOutlined />} loading={pruning} onClick={runPrune}>
               اجرای نگهداشت اکنون
             </Button>

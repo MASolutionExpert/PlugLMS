@@ -102,13 +102,20 @@ export default function AuditPanel() {
             onChange={(event) => setActionFilter(event.target.value)}
             placeholder="فیلتر بر اساس عملیات (مثلاً login)"
             onPressEnter={applyFilter}
-            style={{ width: 320 }}
+            style={{ width: 'min(320px, 100%)' }}
           />
           <Button type="primary" onClick={applyFilter}>جست‌وجو</Button>
           <Button onClick={() => void load(null, '')}>پاک‌کردن فیلتر</Button>
         </Space>
-        <Table rowKey="id" columns={columns} dataSource={entries} pagination={false} loading={loading} />
-        <Space>
+        <Table
+          rowKey="id"
+          columns={columns}
+          dataSource={entries}
+          pagination={false}
+          loading={loading}
+          scroll={{ x: 'max-content' }}
+        />
+        <Space wrap>
           {nextCursor !== null ? (
             <Button loading={loading} onClick={() => void load(nextCursor, actionFilter.trim(), false)}>
               بار بعدی

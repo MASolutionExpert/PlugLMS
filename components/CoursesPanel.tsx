@@ -120,19 +120,26 @@ export default function CoursesPanel() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
+      <div className="toolbar toolbar-between">
         <Text type="secondary">دوره‌ها، اتاق وبینار و شرکت‌کنندگان</Text>
-        <Space>
+        <div className="toolbar">
           <Button icon={<ReloadOutlined />} onClick={() => void load()}>
             به‌روزرسانی
           </Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
             دوره جدید
           </Button>
-        </Space>
-      </Space>
+        </div>
+      </div>
 
-      <Table rowKey="id" columns={columns} dataSource={rows} loading={loading} pagination={{ pageSize: 20 }} />
+      <Table
+        rowKey="id"
+        columns={columns}
+        dataSource={rows}
+        loading={loading}
+        pagination={{ pageSize: 20 }}
+        scroll={{ x: 'max-content' }}
+      />
 
       <Modal
         title="دوره جدید"
@@ -153,14 +160,14 @@ export default function CoursesPanel() {
           <Form.Item label="حداکثر شرکت‌کننده" name="maxParticipants" rules={[{ required: true }]}>
             <InputNumber min={1} max={1000} style={{ width: '100%' }} />
           </Form.Item>
-          <Space size="large" style={{ width: '100%' }}>
+          <div className="toolbar">
             <Form.Item label="زمان شروع" name="startsAt">
               <DatePicker showTime format="YYYY/MM/DD HH:mm" />
             </Form.Item>
             <Form.Item label="زمان پایان" name="endsAt">
               <DatePicker showTime format="YYYY/MM/DD HH:mm" />
             </Form.Item>
-          </Space>
+          </div>
         </Form>
       </Modal>
     </div>

@@ -232,25 +232,26 @@ export default function CoursePage() {
   ];
 
   return (
-    <div style={{ padding: 24, maxWidth: 1100, margin: '0 auto' }}>
-      <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
+    <div className="page-pad">
+      <div className="app-content">
+      <div className="toolbar toolbar-between">
         <Button icon={<ArrowRightOutlined />} onClick={() => router.push('/dashboard')}>
           بازگشت به پنل
         </Button>
-        <Space>
+        <div className="toolbar">
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
             به‌روزرسانی
           </Button>
           <Button loading={provisioning} onClick={provisionRoom}>
             ساخت / بررسی اتاق وبینار
           </Button>
-        </Space>
-      </Space>
+        </div>
+      </div>
 
       <Card title={course ? course.title : 'دوره'} loading={loading && !course} style={{ marginBottom: 16 }}>
         {course ? (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
-            <Descriptions column={2} size="small" bordered>
+            <Descriptions column={{ xs: 1, sm: 2 }} size="small" bordered>
               <Descriptions.Item label="وضعیت">
                 <Select
                   value={course.status}
@@ -308,7 +309,13 @@ export default function CoursePage() {
                 </Card>
 
                 <Card title={<Title level={5} style={{ margin: 0 }}>شرکت‌کنندگان</Title>}>
-                  <Table rowKey="userId" columns={columns} dataSource={course?.participants ?? []} pagination={{ pageSize: 20 }} />
+                  <Table
+                    rowKey="userId"
+                    columns={columns}
+                    dataSource={course?.participants ?? []}
+                    pagination={{ pageSize: 20 }}
+                    scroll={{ x: 'max-content' }}
+                  />
                 </Card>
               </Space>
             ),
@@ -321,6 +328,7 @@ export default function CoursePage() {
             : []),
         ]}
       />
+      </div>
     </div>
   );
 }
