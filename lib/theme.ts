@@ -33,7 +33,6 @@ export const antdTheme: ThemeConfig = {
       itemBg: 'transparent',
       itemSelectedBg: '#E7F1EE',
       itemSelectedColor: '#0F6B5C',
-      itemActiveColor: '#0F6B5C',
       itemHoverBg: '#F0F4F3',
       itemHeight: 40,
       itemMarginInline: 8,
