@@ -30,8 +30,9 @@ The script:
    ciphertext in `.env`. The install stops if encryption fails, so no plain password
    is ever kept.
 6. Starts the stack, waits for `/api/health`, optionally configures nginx + certbot
-   TLS (a TLS failure does not abort the install), and installs the global command
-   `/usr/local/bin/pluglms-deploy`.
+TLS (a TLS failure does not abort the install), and installs the global command
+`/usr/local/bin/pluglms-deploy`. When the app does not become healthy, the install
+ends with an error that points to `pluglms-deploy logs` instead of a success frame.
 7. Prints a success frame with the address, username, and the password — **shown once**.
 
 ## Update (every release)
@@ -40,7 +41,8 @@ The script:
 sudo pluglms-deploy update
 ```
 
-The update dumps a gzip database backup to `/opt/pluglms/backups/`, resolves the newest
+The update dumps a gzip database backup to `/opt/pluglms/backups/`, heals the
+`.env` (fills missing keys, repairs boot-blocking values), resolves the newest
 release tag from the GitHub API (prereleases included), pins `IMAGE_TAG` in `.env`,
 pulls the new image, recreates the containers (migrations run automatically through the
 one-shot `migrate` service), waits for `/api/health`, and prunes old images.
@@ -77,9 +79,14 @@ Running it again when the server is already current does nothing.
 Written by the script: `IMAGE_TAG`, `DB_IMAGE`, `TOOLS_IMAGE`, `POSTGRES_*`,
 `APP_BIND`, `APP_PORT`, `APP_ORIGIN`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`,
 `SETTINGS_ENCRYPTION_KEY`, `OTP_PEPPER`, `SUPER_ADMIN_USERNAME`,
-`SUPER_ADMIN_PASSWORD_ENCRYPTED`, `SUPER_ADMIN_PHONE`, SMS settings and
-`JOIN_LINK_TTL_HOURS`. Edit `APP_ORIGIN` there if the public address changes, then run
-`sudo pluglms-deploy restart`.
+`SUPER_ADMIN_PASSWORD_ENCRYPTED`, `SUPER_ADMIN_PHONE`, SMS settings,
+`JOIN_LINK_TTL_HOURS` and the housekeeping settings (`MAINTENANCE_ENABLED`,
+`MAINTENANCE_INTERVAL_HOURS`, `MAINTENANCE_DRY_RUN`,
+`EXAM_ATTEMPT_RETENTION_DAYS`). Edit `APP_ORIGIN` there if the public address
+changes, then run `sudo pluglms-deploy restart`.
+On every install and update the script repairs `.env` values that would stop
+the application from booting (for example `ALLOW_CONSOLE_SMS=false` while the
+SMS provider is `console`); it prints a warning for each repaired value.
 
 SMS (Kavenegar) and PlugNmeet credentials are configured in the super-admin panel
 (Settings); they are stored encrypted in the database.

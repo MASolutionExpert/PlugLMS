@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.2.3
+# pluglms-deploy-version: 2.2.4
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.2.3"
+SCRIPT_VERSION="2.2.4"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -330,6 +330,10 @@ services:
       KAVENEGAR_OTP_TEMPLATE: ${KAVENEGAR_OTP_TEMPLATE}
       ALLOW_CONSOLE_SMS: ${ALLOW_CONSOLE_SMS}
       JOIN_LINK_TTL_HOURS: ${JOIN_LINK_TTL_HOURS}
+      MAINTENANCE_ENABLED: ${MAINTENANCE_ENABLED:-true}
+      MAINTENANCE_INTERVAL_HOURS: ${MAINTENANCE_INTERVAL_HOURS:-6}
+      MAINTENANCE_DRY_RUN: ${MAINTENANCE_DRY_RUN:-false}
+      EXAM_ATTEMPT_RETENTION_DAYS: ${EXAM_ATTEMPT_RETENTION_DAYS:-}
 
 volumes:
   db-data:
@@ -377,6 +381,11 @@ KAVENEGAR_OTP_TEMPLATE=
 ALLOW_CONSOLE_SMS=true
 
 JOIN_LINK_TTL_HOURS=72
+
+MAINTENANCE_ENABLED=true
+MAINTENANCE_INTERVAL_HOURS=6
+MAINTENANCE_DRY_RUN=false
+EXAM_ATTEMPT_RETENTION_DAYS=
 ENV_EOF
     chmod 600 "$target"
   else
@@ -390,7 +399,9 @@ ENV_EOF
                JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER \
                SUPER_ADMIN_USERNAME SUPER_ADMIN_PASSWORD_ENCRYPTED SUPER_ADMIN_PHONE \
                SMS_PROVIDER KAVENEGAR_API_KEY KAVENEGAR_SENDER KAVENEGAR_OTP_TEMPLATE \
-               ALLOW_CONSOLE_SMS JOIN_LINK_TTL_HOURS; do
+               ALLOW_CONSOLE_SMS JOIN_LINK_TTL_HOURS \
+               MAINTENANCE_ENABLED MAINTENANCE_INTERVAL_HOURS MAINTENANCE_DRY_RUN \
+               EXAM_ATTEMPT_RETENTION_DAYS; do
       val="$(env_get "$target" "$key")"
       reset=0
       case "$val" in ""|CHANGE_ME*) reset=1 ;; esac
@@ -420,10 +431,118 @@ ENV_EOF
           ALLOW_CONSOLE_SMS) env_set "$target" "$key" "true" ;;
           JOIN_LINK_TTL_HOURS) env_set "$target" "$key" "72" ;;
           APP_PORT) env_set "$target" "$key" "$DEFAULT_PORT" ;;
+          APP_ORIGIN)
+            local origin_port
+            origin_port="$(env_get "$target" "APP_PORT")"
+            env_set "$target" "$key" "http://localhost:${origin_port:-$DEFAULT_PORT}" ;;
+          MAINTENANCE_ENABLED) env_set "$target" "$key" "true" ;;
+          MAINTENANCE_INTERVAL_HOURS) env_set "$target" "$key" "6" ;;
+          MAINTENANCE_DRY_RUN) env_set "$target" "$key" "false" ;;
+          EXAM_ATTEMPT_RETENTION_DAYS) env_set "$target" "$key" "" ;;
         esac
       fi
     done
   fi
+
+  # The application validates several settings at startup and refuses to
+  # boot on a production server when they are wrong. Repair such values
+  # here, so an upgrade produces a configuration the app can start with.
+  normalize_boot_env "$target"
+}
+
+# Repair .env values that would stop the application from booting:
+# - the console SMS driver is refused in production without the explicit
+#   ALLOW_CONSOLE_SMS=true opt-in (old .env files hold false),
+# - an unknown SMS provider name or an unusable boolean is a hard error,
+# - JOIN_LINK_TTL_HOURS must be a whole number of hours between 1 and 720,
+# - APP_ORIGIN must be an absolute http(s) URL,
+# - MAINTENANCE_ENABLED / MAINTENANCE_DRY_RUN accept only true or false.
+normalize_boot_env() {
+  local target="$1" provider allow ttl origin port_now
+  port_now="$(env_get "$target" "APP_PORT")"
+  port_now="${port_now:-$DEFAULT_PORT}"
+
+  provider="$(env_get "$target" "SMS_PROVIDER")"
+  provider="$(printf '%s' "$provider" | tr '[:upper:]' '[:lower:]')"
+  case "$provider" in
+    console|kavenegar) : ;;
+    *)
+      if [ -n "$provider" ]; then
+        warn "SMS_PROVIDER '${provider}' is not a supported provider; using 'console'."
+        env_set "$target" "SMS_PROVIDER" "console"
+      fi
+      provider="console"
+      ;;
+  esac
+
+  allow="$(env_get "$target" "ALLOW_CONSOLE_SMS")"
+  allow="$(printf '%s' "$allow" | tr '[:upper:]' '[:lower:]')"
+  case "$allow" in
+    true|false) : ;;
+    *)
+      if [ -n "$allow" ]; then
+        warn "ALLOW_CONSOLE_SMS '${allow}' is not true or false; using 'false'."
+        env_set "$target" "ALLOW_CONSOLE_SMS" "false"
+      fi
+      allow="false"
+      ;;
+  esac
+
+  if [ "$provider" = "console" ] && [ "$allow" != "true" ]; then
+    warn "ALLOW_CONSOLE_SMS is not true while the SMS provider is console: the app would refuse to start. Setting it to true."
+    warn "One-time codes are written to the server log until Kavenegar is configured in the super-admin panel."
+    env_set "$target" "ALLOW_CONSOLE_SMS" "true"
+  fi
+  if [ "$provider" = "kavenegar" ] && [ -z "$(env_get "$target" "KAVENEGAR_API_KEY")" ]; then
+    warn "SMS_PROVIDER=kavenegar without KAVENEGAR_API_KEY: SMS sending fails until the key is set here or in the super-admin panel."
+  fi
+
+  ttl="$(env_get "$target" "JOIN_LINK_TTL_HOURS")"
+  case "$ttl" in
+    ''|*[!0-9]*)
+      if [ -n "$ttl" ]; then
+        warn "JOIN_LINK_TTL_HOURS '${ttl}' is not a whole number of hours; using 72."
+        env_set "$target" "JOIN_LINK_TTL_HOURS" "72"
+      fi
+      ;;
+    *)
+      if [ "$((10#$ttl))" -lt 1 ] || [ "$((10#$ttl))" -gt 720 ]; then
+        warn "JOIN_LINK_TTL_HOURS '${ttl}' is out of range (1-720 hours); using 72."
+        env_set "$target" "JOIN_LINK_TTL_HOURS" "72"
+      fi
+      ;;
+  esac
+
+  origin="$(env_get "$target" "APP_ORIGIN")"
+  case "$origin" in
+    http://*|https://*) : ;;
+    *)
+      if [ -n "$origin" ]; then
+        warn "APP_ORIGIN '${origin}' is not an absolute http(s) URL; using http://localhost:${port_now}."
+      fi
+      env_set "$target" "APP_ORIGIN" "http://localhost:${port_now}"
+      ;;
+  esac
+
+  allow="$(env_get "$target" "MAINTENANCE_ENABLED")"
+  allow="$(printf '%s' "$allow" | tr '[:upper:]' '[:lower:]')"
+  case "$allow" in
+    true|false|'') : ;;
+    *)
+      warn "MAINTENANCE_ENABLED '${allow}' is not true or false; using 'true'."
+      env_set "$target" "MAINTENANCE_ENABLED" "true"
+      ;;
+  esac
+
+  allow="$(env_get "$target" "MAINTENANCE_DRY_RUN")"
+  allow="$(printf '%s' "$allow" | tr '[:upper:]' '[:lower:]')"
+  case "$allow" in
+    true|false|'') : ;;
+    *)
+      warn "MAINTENANCE_DRY_RUN '${allow}' is not true or false; using 'false'."
+      env_set "$target" "MAINTENANCE_DRY_RUN" "false"
+      ;;
+  esac
 }
 
 # ============================================================
@@ -703,7 +822,8 @@ cmd_install() {
   info "Starting PlugLMS ..."
   run_silent "docker compose up -d" compose up -d
 
-  wait_healthy "$port" || true
+  local healthy=0
+  wait_healthy "$port" || healthy=1
 
   if [ -n "$domain" ] && [ "$https" = "y" ]; then
     if ! setup_tls "$domain" "$cert_email" "$port"; then
@@ -716,6 +836,14 @@ cmd_install() {
   fi
 
   install_global_command
+
+  if [ "$healthy" -ne 0 ]; then
+    err "The app is not healthy yet, so the installation is NOT complete."
+    err "The reason is in the app logs: run pluglms-deploy logs"
+    err "Fix the problem (most often a value in ${ENV_FILE}) and run: pluglms-deploy update"
+    log_line "install finished UNHEALTHY"
+    return 1
+  fi
 
   if [ "$pw_generated" -eq 1 ]; then
     print_success_frame "$admin_pw" "$port" "$origin"
@@ -770,6 +898,9 @@ NGINX_EOF"
 cmd_update() {
   [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here (${ENV_FILE} missing). Run: pluglms-deploy install"
   preflight_root
+  # Heal the configuration too: fill missing keys and repair values that
+  # would stop the app from booting (same rules as install).
+  write_env_file "$INSTALL_DIR"
   log_line "update start (v${SCRIPT_VERSION})"
 
   local current_tag latest_tag
@@ -803,7 +934,12 @@ cmd_update() {
   local port
   port="$(env_get "$ENV_FILE" "APP_PORT")"
   port="${port:-${DEFAULT_PORT}}"
-  wait_healthy "$port" || true
+  if ! wait_healthy "$port"; then
+    err "The new image is running but the app is not healthy yet."
+    err "The reason is in the app logs: run pluglms-deploy logs"
+    log_line "update finished UNHEALTHY"
+    return 1
+  fi
 
   as_root docker image prune -f >/dev/null 2>&1 || true
   info "Update done. Running tag: $(env_get "$ENV_FILE" "IMAGE_TAG")"

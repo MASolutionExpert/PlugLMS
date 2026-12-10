@@ -81,9 +81,11 @@ lib() {
   lib "write_env_file '${d}'"
   f="${d}/.env"
   [ -f "$f" ]
-  for key in IMAGE_TAG POSTGRES_USER POSTGRES_PASSWORD APP_PORT APP_ORIGIN \
-             JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER \
-             SUPER_ADMIN_USERNAME SMS_PROVIDER ALLOW_CONSOLE_SMS; do
+      for key in IMAGE_TAG POSTGRES_USER POSTGRES_PASSWORD APP_PORT APP_ORIGIN \
+               JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER \
+               SUPER_ADMIN_USERNAME SMS_PROVIDER ALLOW_CONSOLE_SMS \
+               MAINTENANCE_ENABLED MAINTENANCE_INTERVAL_HOURS MAINTENANCE_DRY_RUN \
+               EXAM_ATTEMPT_RETENTION_DAYS; do
     grep -q "^${key}=" "$f"
   done
   [ "$(grep '^JWT_ACCESS_SECRET=' "$f" | cut -d= -f2- | tr -d '\n' | wc -c)" -eq 64 ]
@@ -117,6 +119,66 @@ lib() {
   printf 'IMAGE_TAG=latest\n' > "${d}/.env"
   lib "write_env_file '${d}'"
   grep -q '^APP_IMAGE=ghcr.io/' "${d}/.env"
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "old .env with ALLOW_CONSOLE_SMS=false and the console driver is repaired to true" {
+  d="$(mktemp -d)"
+  printf 'SMS_PROVIDER=console\nALLOW_CONSOLE_SMS=false\n' > "${d}/.env"
+  lib "write_env_file '${d}'"
+  grep -q '^SMS_PROVIDER=console$' "${d}/.env"
+  grep -q '^ALLOW_CONSOLE_SMS=true$' "${d}/.env"
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "unknown SMS provider and unusable booleans are normalized" {
+  d="$(mktemp -d)"
+  printf 'SMS_PROVIDER=twilio\nALLOW_CONSOLE_SMS=yes\nMAINTENANCE_ENABLED=maybe\nMAINTENANCE_DRY_RUN=1\n' > "${d}/.env"
+  lib "write_env_file '${d}'"
+  grep -q '^SMS_PROVIDER=console$' "${d}/.env"
+  grep -q '^ALLOW_CONSOLE_SMS=true$' "${d}/.env"
+  grep -q '^MAINTENANCE_ENABLED=true$' "${d}/.env"
+  grep -q '^MAINTENANCE_DRY_RUN=false$' "${d}/.env"
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "kavenegar keeps ALLOW_CONSOLE_SMS=false" {
+  d="$(mktemp -d)"
+  printf 'SMS_PROVIDER=kavenegar\nKAVENEGAR_API_KEY=abc123\nALLOW_CONSOLE_SMS=false\n' > "${d}/.env"
+  lib "write_env_file '${d}'"
+  grep -q '^SMS_PROVIDER=kavenegar$' "${d}/.env"
+  grep -q '^ALLOW_CONSOLE_SMS=false$' "${d}/.env"
+  grep -q '^KAVENEGAR_API_KEY=abc123$' "${d}/.env"
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "unusable JOIN_LINK_TTL_HOURS and APP_ORIGIN are repaired" {
+  d="$(mktemp -d)"
+  printf 'JOIN_LINK_TTL_HOURS=soon\nAPP_ORIGIN=not-a-url\nAPP_PORT=9000\n' > "${d}/.env"
+  lib "write_env_file '${d}'"
+  grep -q '^JOIN_LINK_TTL_HOURS=72$' "${d}/.env"
+  grep -q '^APP_ORIGIN=http://localhost:9000$' "${d}/.env"
+  grep -q '^APP_PORT=9000$' "${d}/.env"
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "valid operator values survive the boot-safety repair" {
+  d="$(mktemp -d)"
+  printf 'JOIN_LINK_TTL_HOURS=48\nAPP_ORIGIN=https://lms.example.com\nALLOW_CONSOLE_SMS=true\nSMS_PROVIDER=kavenegar\n' > "${d}/.env"
+  lib "write_env_file '${d}'"
+  grep -q '^JOIN_LINK_TTL_HOURS=48$' "${d}/.env"
+  grep -q '^APP_ORIGIN=https://lms.example.com$' "${d}/.env"
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "compose file passes the maintenance settings to the app" {
+  d="$(mktemp -d)"
+  lib "write_compose_file '${d}'"
+  f="${d}/docker-compose.yml"
+  grep -q 'MAINTENANCE_ENABLED: ' "$f"
+  grep -q 'MAINTENANCE_INTERVAL_HOURS: ' "$f"
+  grep -q 'MAINTENANCE_DRY_RUN: ' "$f"
+  grep -q 'EXAM_ATTEMPT_RETENTION_DAYS: ' "$f"
   chmod -R u+w "$d" && rm -rf "$d"
 }
 
