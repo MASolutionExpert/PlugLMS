@@ -151,7 +151,7 @@ lib() {
 }
 
 @test "prompt_text survives a failed read (closed prompt fd)" {
-  run lib 'CAN_PROMPT=1; PROMPT_FD=3; exec 3</dev/null; prompt_text out "Q" def; printf "%s" "$out"'
+  run lib 'CAN_PROMPT=1; PROMPT_FD=3; exec 3<>/dev/null; prompt_text out "Q" def; printf "%s" "$out"'
   [ "$status" -eq 0 ]
   [ "$output" = "def" ]
 }

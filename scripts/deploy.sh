@@ -138,7 +138,8 @@ PROMPT_FD=0
 CAN_PROMPT=0
 
 init_prompt_io() {
-  if { exec 3>/dev/tty; } 2>/dev/null; then
+  # Open /dev/tty read-write: prompts write to it and answers are read from it.
+  if { exec 3<>/dev/tty; } 2>/dev/null; then
     PROMPT_FD=3
     CAN_PROMPT=1
   else
