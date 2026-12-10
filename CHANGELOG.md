@@ -5,6 +5,28 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.4] — UI/UX rebuild
+
+### Changed
+- Full front-end rebuild for responsiveness: a new dashboard shell with a desktop
+  sidebar and a mobile drawer for navigation, sticky headers, and panels that stay
+  mounted while switching sections.
+- Login page is a split brand panel on desktop and a single card on mobile; the
+  one-time join (setup) page follows the same pattern.
+- Self-hosted Vazirmatn variable font ships in `public/fonts` (OFL license) and is
+  wired through `next/font/local`; no font, icon or asset is loaded from an online
+  service.
+- New design-token system (`lib/theme.ts`: viridian primary, 36px controls, 8px
+  radii) applied through a single `ConfigProvider` with RTL and fa-IR locale.
+- Responsive sweep of every panel and page: tables scroll horizontally on narrow
+  screens, Descriptions use fluid column counts, toolbars wrap, fixed-width cards
+  and inputs become fluid.
+
+### Test
+- `npm run build`, `npm run typecheck` and `npm run test` (192 tests) green.
+- Pages verified server-rendering RTL (`dir="rtl"`, `lang="fa"`) with the bundled
+  font; no external URLs referenced anywhere in the UI code.
+
 ## [0.2.1-alpha.3] — pluglms-deploy 2.3.1
 
 ### Fixed
