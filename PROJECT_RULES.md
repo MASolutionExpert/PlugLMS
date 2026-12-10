@@ -264,3 +264,23 @@ turning a healthy installation into a broken one.
 
 - The `app` and `tools` images always run the same `IMAGE_TAG`. The operator upgrades the server
   with `sudo pluglms-deploy update`; the installer bumps itself from the latest GitHub release.
+
+### 10.5) Database operations (the `db` subcommand family)
+
+- PostgreSQL only. `pluglms-deploy db` offers `backup`, `restore`, `list`, `status`,
+  `health`, `doctor`, `migrate` plus a database menu in the interactive menu (option 6).
+- The application container never runs migrations. Only the one-shot `migrate`
+  service does (`prisma migrate deploy` + seed), driven by the installer.
+- The database password never appears on a command line, in an argument list or in a
+  log: `psql`/`pg_dump` run inside the `db` container with its own environment, and
+  the deploy log is secret-masked.
+- `db restore` is destructive, so it must: ask for confirmation (TTY, `--yes`, or
+  explicit `NONINTERACTIVE=1`), keep a fresh "pre-restore" backup of the current
+  data before anything is dropped, stop the app during the restore, feed the dump
+  to `psql` with `ON_ERROR_STOP=1`, run the migrate service afterwards, and gate
+  the end of the run on app health. Any failure leaves clear messages about which
+  state the database is in and which backups exist.
+- `db doctor` is read-only and prints one `[ok]/[warn]/[FAIL]` line per check
+  (containers, `pg_isready`, `SELECT 1`, server version, database size, app
+  `/api/health`, migration state, broken rows in `_prisma_migrations`, schema
+  parity with `prisma/schema.prisma`, backup age). Exit code 1 on any `[FAIL]`.

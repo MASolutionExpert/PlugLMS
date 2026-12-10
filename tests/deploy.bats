@@ -327,3 +327,94 @@ APP_ENV_KEYS=(
   [ "$status" -eq 1 ]
   [[ "$output" == *"Unknown action"* ]]
 }
+
+# ---- db subcommand family ------------------------------------------------
+
+@test "db help prints the db usage and succeeds" {
+  run bash -c "echo | bash '${SCRIPT_PATH}' db help < /dev/null"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"pluglms-deploy db <action>"* ]]
+  [[ "$output" == *"restore"* ]]
+  [[ "$output" == *"doctor"* ]]
+}
+
+@test "db with an unknown action fails with the db usage" {
+  run bash -c "echo | bash '${SCRIPT_PATH}' db bogus < /dev/null"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown db action"* ]]
+  [[ "$output" == *"pluglms-deploy db <action>"* ]]
+}
+
+@test "db actions refuse to run without an installation" {
+  run lib 'cmd_db list'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not installed"* ]]
+  run lib 'cmd_db doctor'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not installed"* ]]
+}
+
+@test "db restore validates the file before touching anything" {
+  d="$(mktemp -d)"
+  : > "${d}/.env"; : > "${d}/compose.yml"
+  run lib "ENV_FILE='${d}/.env'; COMPOSE_FILE='${d}/compose.yml'; db_restore"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"db restore"* ]]
+  printf 'not gzip' > "${d}/bad.sql.gz"
+  run lib "ENV_FILE='${d}/.env'; COMPOSE_FILE='${d}/compose.yml'; db_restore '${d}/bad.sql.gz'"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not a valid gzip archive"* ]]
+  run lib "ENV_FILE='${d}/.env'; COMPOSE_FILE='${d}/compose.yml'; db_restore '${d}/missing.sql.gz'"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not found"* ]]
+  rm -rf "$d"
+}
+
+@test "db_restore refuses to run non-interactively without --yes" {
+  d="$(mktemp -d)"
+  : > "${d}/.env"; : > "${d}/compose.yml"
+  printf 'x' | gzip > "${d}/ok.sql.gz"
+  run lib "ENV_FILE='${d}/.env'; COMPOSE_FILE='${d}/compose.yml'; db_restore '${d}/ok.sql.gz'"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"--yes"* ]]
+  rm -rf "$d"
+}
+
+@test "db_list_backups reports an empty backup dir" {
+  d="$(mktemp -d)"
+  mkdir -p "${d}/backups"
+  : > "${d}/.env"; : > "${d}/compose.yml"
+  run lib "ENV_FILE='${d}/.env'; COMPOSE_FILE='${d}/compose.yml'; BACKUP_DIR='${d}/backups'; db_list_backups"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"No backups"* ]]
+  rm -rf "$d"
+}
+
+@test "db_list_backups lists existing backups newest first" {
+  d="$(mktemp -d)"
+  mkdir -p "${d}/backups"
+  : > "${d}/.env"; : > "${d}/compose.yml"
+  printf 'a' > "${d}/backups/pluglms-db-20260101-000000-manual.sql.gz"
+  sleep 1
+  printf 'b' > "${d}/backups/pluglms-db-20260102-000000-manual.sql.gz"
+  run lib "ENV_FILE='${d}/.env'; COMPOSE_FILE='${d}/compose.yml'; BACKUP_DIR='${d}/backups'; db_list_backups"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"pluglms-db-20260102-000000-manual.sql.gz"* ]]
+  [[ "$output" == *"pluglms-db-20260101-000000-manual.sql.gz"* ]]
+  rm -rf "$d"
+}
+
+@test "db_menu needs a terminal" {
+  run lib 'db_menu'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"menu needs a terminal"* ]]
+}
+
+@test "the main menu offers the database entry" {
+  grep -q 'Database menu (restore, doctor, migrate)' "${SCRIPT_PATH}"
+  grep -q 'db_menu ;;' "${SCRIPT_PATH}"
+}
+
+@test "usage documents the db subcommand" {
+  grep -q 'pluglms-deploy db <action>' "${SCRIPT_PATH}"
+}

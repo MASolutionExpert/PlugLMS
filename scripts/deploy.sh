@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.2.5
+# pluglms-deploy-version: 2.3.0
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.2.5"
+SCRIPT_VERSION="2.3.0"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -596,6 +596,43 @@ dump_diagnostics() {
   fi
 }
 
+# Gate used by install and update: wait until the one-shot migrate service
+# has exited with code 0 before the app health check. docker compose already
+# starts the app only after "migrate" completed, but failing fast here shows
+# the migration error at once, instead of an app restart loop.
+wait_migrate_success() {
+  local timeout="${MIGRATE_TIMEOUT:-180}" waited=0 cid status exit_code out
+  cid="$(compose ps -q migrate 2>/dev/null | head -1)"
+  if [ -z "$cid" ]; then
+    return 0  # no migrate container was created; nothing to gate on
+  fi
+  info "Waiting for the database migration to finish (up to ${timeout}s) ..."
+  while [ "$waited" -lt "$timeout" ]; do
+    status="$(as_root docker inspect -f '{{.State.Status}}' "$cid" 2>/dev/null || true)"
+    case "$status" in
+      exited)
+        exit_code="$(as_root docker inspect -f '{{.State.ExitCode}}' "$cid" 2>/dev/null || echo 1)"
+        if [ "$exit_code" = "0" ]; then
+          info "Database migration finished."
+          return 0
+        fi
+        out="$(compose logs --tail=40 migrate 2>&1 || true)"
+        log_line "Migration failed (exit code ${exit_code}). Recent migrate logs:"
+        printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
+        err "Database migration failed (exit code ${exit_code}). The app was not started."
+        err "The reason is in the migrate logs: ${LOG_FILE} or run: pluglms-deploy db doctor"
+        return 1
+        ;;
+      *)
+        sleep 3
+        waited=$((waited + 3))
+        ;;
+    esac
+  done
+  warn "The migration did not finish within ${timeout}s. Check: pluglms-deploy logs"
+  return 1
+}
+
 # ============================================================
 # Preflight
 # ============================================================
@@ -827,6 +864,14 @@ cmd_install() {
   info "Starting PlugLMS ..."
   run_silent "docker compose up -d" compose up -d
 
+  # Fail fast when the database migration fails: the app must not boot on a
+  # schema it does not match.
+  if ! wait_migrate_success; then
+    dump_diagnostics
+    log_line "install finished: migration failed"
+    return 1
+  fi
+
   local healthy=0
   wait_healthy "$port" || healthy=1
 
@@ -931,10 +976,17 @@ cmd_update() {
 
   make_backup "pre-update" || warn "Backup failed; continuing with the update."
 
-  info "Pulling the new image ..."
-  run_silent "docker compose pull" compose pull app
+  info "Pulling the new images (app, tools and db) ..."
+  run_silent "docker compose pull" compose pull db migrate app
   info "Restarting with the new image ..."
   run_silent "docker compose up -d" compose up -d
+
+  # Run and check the migrations of the new release before the health gate.
+  if ! wait_migrate_success; then
+    dump_diagnostics
+    log_line "update finished: migration failed"
+    return 1
+  fi
 
   local port
   port="$(env_get "$ENV_FILE" "APP_PORT")"
@@ -968,6 +1020,395 @@ make_backup() {
     || fail "Backup failed (pg_dump)."
   chmod 600 "$file"
   info "Backup done."
+}
+
+# ============================================================
+# Database operations (the db subcommand family)
+# ============================================================
+
+# The db commands work only on an installed instance.
+db_require_install() {
+  [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here (${ENV_FILE} missing). Run: pluglms-deploy install"
+  [ -f "$COMPOSE_FILE" ] || fail "The compose file is missing (${COMPOSE_FILE}). Run: pluglms-deploy install"
+}
+
+# True when the db service container is running right now.
+db_container_running() {
+  compose ps --services --filter status=running 2>/dev/null | grep -qx db
+}
+
+# psql inside the db container. The password never appears on the command
+# line: the container authenticates with its own environment.
+db_psql() {
+  local pg_user pg_db
+  pg_user="$(env_get "$ENV_FILE" "POSTGRES_USER")"
+  pg_db="$(env_get "$ENV_FILE" "POSTGRES_DB")"
+  compose exec -T db psql -v ON_ERROR_STOP=1 -U "$pg_user" -d "$pg_db" "$@"
+}
+
+# Quick check: database up, and how the app sees it. A missing app answer is
+# a warning, not a failure: the app may be restarting on purpose.
+db_health() {
+  db_require_install
+  if ! db_container_running; then
+    err "The database container is not running. Check: pluglms-deploy status"
+    return 1
+  fi
+  if ! compose exec -T db pg_isready -U "$(env_get "$ENV_FILE" "POSTGRES_USER")" >/dev/null 2>&1; then
+    err "The database is not accepting connections yet. Try again in a moment."
+    return 1
+  fi
+  info "Database: up and accepting connections."
+  local port code
+  port="$(env_get "$ENV_FILE" "APP_PORT")"
+  port="${port:-$DEFAULT_PORT}"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${port}/api/health" || true)"
+  if [ "$code" = "200" ]; then
+    info "App health: OK."
+  else
+    warn "App health: NOT responding (code ${code:-none}). The app may still be starting."
+    warn "If this stays: pluglms-deploy logs"
+  fi
+  return 0
+}
+
+# The database doctor: read-only checks, one [ok]/[warn]/[FAIL] line each.
+# Returns non-zero only when a [FAIL] finding exists.
+db_doctor() {
+  db_require_install
+  local problems=0 pg_user pg_db out
+  pg_user="$(env_get "$ENV_FILE" "POSTGRES_USER")"
+  pg_db="$(env_get "$ENV_FILE" "POSTGRES_DB")"
+  db_ok()   { printf '%b\n' "  ${C_GREEN}[ok]${C_RESET}   ${*}"; }
+  db_warn() { printf '%b\n' "  ${C_YELLOW}[warn]${C_RESET} ${*}"; problems=$((problems + 1)); }
+  db_fail() { printf '%b\n' "  ${C_RED}[FAIL]${C_RESET} ${*}"; problems=$((problems + 1)); }
+
+  info "Database doctor (read-only checks)"
+
+  if db_container_running; then
+    db_ok "database container is running"
+  else
+    db_fail "database container is not running (try: pluglms-deploy restart)"
+    db_warn "the database-dependent checks below were skipped"
+    return 1
+  fi
+
+  if compose exec -T db pg_isready -U "$pg_user" >/dev/null 2>&1; then
+    db_ok "PostgreSQL accepts connections"
+  else
+    db_fail "PostgreSQL does not accept connections"
+  fi
+
+  out="$(db_psql -tAc 'SELECT 1' 2>&1 || true)"
+  if [ "$(printf '%s' "$out" | tr -d '[:space:]')" = "1" ]; then
+    db_ok "query test (SELECT 1)"
+  else
+    db_fail "query test failed: $(mask_text "$(printf '%s' "$out" | tail -n 1)")"
+  fi
+
+  out="$(db_psql -tAc 'SHOW server_version' 2>&1 || true)"
+  out="$(printf '%s' "$out" | tr -d '[:space:]')"
+  case "$out" in
+    ''|*[!0-9.]*) db_warn "could not read the PostgreSQL version" ;;
+    *)            db_ok "PostgreSQL version: ${out}" ;;
+  esac
+
+  out="$(db_psql -tAc "SELECT pg_size_pretty(pg_database_size('${pg_db}'))" 2>&1 || true)"
+  out="$(printf '%s' "$out" | tr -d '[:space:]')"
+  case "$out" in
+    ''|*error*|*Error*|*ERROR*) db_warn "could not read the database size" ;;
+    *)                          db_ok "database size: ${out}" ;;
+  esac
+
+  local port code
+  port="$(env_get "$ENV_FILE" "APP_PORT")"
+  port="${port:-$DEFAULT_PORT}"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${port}/api/health" || true)"
+  if [ "$code" = "200" ]; then
+    db_ok "app health endpoint (/api/health)"
+  else
+    db_warn "app health endpoint answered ${code:-none} (the app may be restarting)"
+  fi
+
+  out="$(compose run --rm --entrypoint npx migrate prisma migrate status 2>&1 || true)"
+  log_line "db doctor: prisma migrate status output:"
+  printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
+  if printf '%s' "$out" | grep -qi 'up to date'; then
+    db_ok "migrations are up to date (prisma migrate status)"
+  else
+    db_warn "migrations may be pending or the status could not be read; run: pluglms-deploy db migrate"
+  fi
+
+  out="$(db_psql -tAc 'SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL' 2>&1 || true)"
+  out="$(printf '%s' "$out" | tr -d '[:space:]')"
+  case "$out" in
+    0)                 db_ok "no failed or rolled-back migration rows" ;;
+    ''|*[!0-9]*)       db_warn "could not read the migrations table" ;;
+    *)                 db_fail "${out} unfinished or rolled-back migration row(s); check the logs" ;;
+  esac
+
+  # Schema parity: compare the live database with the schema the migrations
+  # build. DATABASE_URL is expanded inside the container only, so the password
+  # never reaches a command line or a log.
+  local parity_rc=0
+  # shellcheck disable=SC2016
+  out="$(compose run --rm --entrypoint sh migrate -c 'npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code' 2>&1)" || parity_rc=$?
+  log_line "db doctor: prisma migrate diff output:"
+  printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
+  if [ "$parity_rc" -eq 0 ]; then
+    db_ok "database schema matches the migrations (prisma migrate diff)"
+  else
+    db_warn "database schema differs from the migrations (diff exit ${parity_rc}); run: pluglms-deploy db migrate"
+  fi
+
+  local newest mtime age_days
+  # shellcheck disable=SC2012
+  newest="$(ls -1t "${BACKUP_DIR}"/pluglms-db-*.sql.gz 2>/dev/null | head -1)"
+  if [ -z "$newest" ]; then
+    db_warn "no backups found in ${BACKUP_DIR} (run: pluglms-deploy db backup)"
+  else
+    mtime="$(stat -c %Y "$newest" 2>/dev/null || echo 0)"
+    age_days=$(( ($(date +%s) - mtime) / 86400 ))
+    if [ "$age_days" -gt 7 ]; then
+      db_warn "the newest backup is ${age_days} day(s) old (run: pluglms-deploy db backup)"
+    else
+      db_ok "backups exist; the newest is ${age_days} day(s) old"
+    fi
+  fi
+
+  echo ""
+  if [ "$problems" -eq 0 ]; then
+    info "Doctor result: no problems found."
+    return 0
+  fi
+  warn "Doctor result: ${problems} finding(s)."
+  return 1
+}
+
+# List the backups as a small table (newest first).
+db_list_backups() {
+  db_require_install
+  local f found=0
+  local -a files=()
+  # shellcheck disable=SC2012
+  while IFS= read -r f; do
+    [ -n "$f" ] && files+=("$f")
+  done < <(ls -1t "${BACKUP_DIR}"/pluglms-db-*.sql.gz 2>/dev/null)
+  if [ "${#files[@]}" -eq 0 ]; then
+    info "No backups in ${BACKUP_DIR} yet. Create one: pluglms-deploy db backup"
+    return 0
+  fi
+  info "Backups in ${BACKUP_DIR} (newest first):"
+  for f in "${files[@]}"; do
+    dim "  $(basename "$f")  $(stat -c %s "$f" 2>/dev/null || echo '?') bytes  $(date -u -d "@$(stat -c %Y "$f" 2>/dev/null || echo 0)" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo '?')"
+    found=$((found + 1))
+  done
+  info "${found} backup(s). Restore one with: pluglms-deploy db restore <file>"
+}
+
+# Run the one-shot migrate service (prisma migrate deploy + seed) and fail
+# the command when it fails. Only for explicit db migrate calls.
+db_run_migrate() {
+  local out status
+  info "Applying pending migrations (prisma migrate deploy + seed) ..."
+  out="$(compose run --rm migrate 2>&1)"
+  status=$?
+  printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
+  if [ "$status" -ne 0 ]; then
+    err "Migration failed (exit ${status}). Full output: ${LOG_FILE}"
+    return 1
+  fi
+  info "Migrations applied."
+  return 0
+}
+
+# Restore a gzip dump into the running database. Destructive: the current
+# database content is replaced, so confirm first and keep a fresh backup of
+# the current state before anything is dropped.
+db_restore() {
+  db_require_install
+  local file="" force=0 arg
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes|-y) force=1 ;;
+      -h|--help) db_usage; return 0 ;;
+      *) file="$1" ;;
+    esac
+    shift
+  done
+  [ -n "$file" ] || fail "Usage: pluglms-deploy db restore <backup-file.sql.gz> [--yes]"
+  [ -f "$file" ] || fail "Backup file not found: ${file}"
+  if ! gzip -t "$file" 2>/dev/null; then
+    fail "The file is not a valid gzip archive: ${file}"
+  fi
+
+  # Confirm the destructive step (TTY, --yes, or NONINTERACTIVE).
+  if [ "$force" -ne 1 ] && [ "${NONINTERACTIVE:-0}" -ne 1 ]; then
+    init_prompt_io
+    if [ "$CAN_PROMPT" -ne 1 ]; then
+      fail "Restore replaces all current data. Confirm in a terminal or run: pluglms-deploy db restore '${file}' --yes"
+    fi
+    local answer="n"
+    prompt_yes_no answer "Restore will REPLACE the current database content. Continue?" "n"
+    [ "$answer" = "y" ] || { info "Aborted. Nothing was restored."; return 0; }
+  fi
+
+  preflight_root
+  log_line "db restore start: ${file}"
+
+  # Keep a backup of the current state before anything is destroyed.
+  info "Saving a safety backup of the current database first ..."
+  make_backup "pre-restore"
+
+  info "Stopping the app while the restore runs ..."
+  run_silent "docker compose stop app" compose stop app
+
+  local pg_user pg_db
+  pg_user="$(env_get "$ENV_FILE" "POSTGRES_USER")"
+  pg_db="$(env_get "$ENV_FILE" "POSTGRES_DB")"
+
+  info "Dropping and recreating the public schema ..."
+  if ! db_psql -q -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO \"${pg_user}\"; GRANT ALL ON SCHEMA public TO public;" > "${LOG_DIR}/restore.log" 2>&1; then
+    err "Dropping the schema failed. The app is still stopped. Read ${LOG_DIR}/restore.log"
+    err "Restart the app with: pluglms-deploy restart"
+    log_line "db restore failed (drop schema)"
+    return 1
+  fi
+
+  info "Restoring ${file} ..."
+  if ! gunzip -c "$file" | db_psql >> "${LOG_DIR}/restore.log" 2>&1; then
+    err "The restore failed part-way (psql stopped at the first error)."
+    err "The database is now partially restored. Read ${LOG_DIR}/restore.log"
+    err "Fix the cause, or restore an older backup from ${BACKUP_DIR}."
+    err "The pre-restore backup made just now is safe to restore again."
+    log_line "db restore failed (psql)"
+    return 1
+  fi
+
+  info "Bringing the schema fully up to date (migrate + seed) ..."
+  if ! db_run_migrate; then
+    err "The restored database does not pass migrations. The app stays stopped."
+    err "Restore a different backup or contact support; then: pluglms-deploy db migrate"
+    log_line "db restore failed (migrate)"
+    return 1
+  fi
+
+  info "Starting the app again ..."
+  run_silent "docker compose up -d" compose up -d
+
+  local port
+  port="$(env_get "$ENV_FILE" "APP_PORT")"
+  port="${port:-$DEFAULT_PORT}"
+  if ! wait_healthy "$port"; then
+    err "The restore finished but the app is not healthy yet."
+    err "The reason is in the app logs: run pluglms-deploy logs"
+    log_line "db restore finished UNHEALTHY"
+    return 1
+  fi
+
+  info "Restore done from: ${file}"
+  log_line "db restore done: ${file}"
+}
+
+# The database menu (option 6 in the main menu).
+db_menu() {
+  init_prompt_io
+  if [ "$CAN_PROMPT" -ne 1 ]; then
+    err "The menu needs a terminal. Use a command instead, for example: pluglms-deploy db backup"
+    return 1
+  fi
+  while true; do
+    echo ""
+    printf '%b\n' "${C_BOLD}Database menu${C_RESET}"
+    echo " 1) Backup now"
+    echo " 2) Restore from a backup"
+    echo " 3) List backups"
+    echo " 4) Health check"
+    echo " 5) Doctor (full database check)"
+    echo " 6) Apply pending migrations"
+    echo " 7) Back to the main menu"
+    local choice="" f=""
+    printf '%b' "${C_CYAN}Choose [1-7]: ${C_RESET}" >&"$PROMPT_FD"
+    IFS= read -r choice <&"$PROMPT_FD" || return 0
+    case "$choice" in
+      1) cmd_db backup ;;
+      2)
+        prompt_text f "Path of the backup file to restore" "${BACKUP_DIR}/"
+        [ -n "$f" ] && cmd_db restore "$f"
+        ;;
+      3) cmd_db list ;;
+      4) cmd_db health ;;
+      5) cmd_db doctor ;;
+      6) cmd_db migrate ;;
+      7) return 0 ;;
+      *) : ;;
+    esac
+  done
+}
+
+db_usage() {
+  cat <<'DBUSAGE_EOF'
+Usage: pluglms-deploy db <action>
+
+Actions:
+  backup               Dump the database to /opt/pluglms/backups (gzip)
+  restore FILE         Restore a gzip dump; asks for confirmation, saves a
+                       safety backup of the current data first, stops the app,
+                       restores, migrates, and restarts the app
+  list                 List the backups in /opt/pluglms/backups
+  status               Show containers and health (same as pluglms-deploy status)
+  health               Check that the database accepts connections and the app answers
+  doctor               Full read-only database check ([ok]/[warn]/[FAIL] per check)
+  migrate              Apply pending migrations (prisma migrate deploy + seed)
+  help                 Show this help
+
+Examples:
+  pluglms-deploy db backup
+  pluglms-deploy db list
+  pluglms-deploy db restore /opt/pluglms/backups/pluglms-db-20260101-120000-manual.sql.gz
+  pluglms-deploy db doctor
+DBUSAGE_EOF
+}
+
+# Entry point for `pluglms-deploy db <action>`.
+cmd_db() {
+  local action="${1:-}"
+  [ -n "$action" ] || { db_usage; return 0; }
+  shift
+  case "$action" in
+    backup)
+      preflight_root
+      make_backup "manual"
+      ;;
+    restore)
+      db_restore "$@"
+      ;;
+    list)
+      db_list_backups
+      ;;
+    status)
+      cmd_status
+      ;;
+    health)
+      db_health
+      ;;
+    doctor)
+      db_doctor
+      ;;
+    migrate)
+      db_require_install
+      preflight_root
+      db_run_migrate
+      ;;
+    help|-h|--help)
+      db_usage
+      ;;
+    *)
+      err "Unknown db action: ${action}"
+      db_usage >&2
+      return 1
+      ;;
+  esac
 }
 
 # ============================================================
@@ -1135,6 +1576,8 @@ Usage:
   pluglms-deploy status            Show containers and health
   pluglms-deploy logs              Follow app logs
   pluglms-deploy backup            Dump the database to /opt/pluglms/backups
+  pluglms-deploy db <action>       Database operations: backup, restore, list,
+                                   status, health, doctor, migrate (help: db help)
   pluglms-deploy restart           Restart the app
   pluglms-deploy remove            Remove PlugLMS and its data
   pluglms-deploy self-update       Update this deploy script itself
@@ -1163,11 +1606,12 @@ menu() {
     echo " 3) Status"
     echo " 4) Logs (Ctrl+C to stop)"
     echo " 5) Backup database"
-    echo " 6) Restart"
-    echo " 7) Update this deploy script"
-    echo " 8) Exit"
+    echo " 6) Database menu (restore, doctor, migrate)"
+    echo " 7) Restart"
+    echo " 8) Update this deploy script"
+    echo " 9) Exit"
     local choice=""
-    printf '%b' "${C_CYAN}Choose [1-8]: ${C_RESET}" >&"$PROMPT_FD"
+    printf '%b' "${C_CYAN}Choose [1-9]: ${C_RESET}" >&"$PROMPT_FD"
     IFS= read -r choice <&"$PROMPT_FD" || exit 0
     case "$choice" in
       1) cmd_install ;;
@@ -1175,9 +1619,10 @@ menu() {
       3) cmd_status ;;
       4) cmd_logs ;;
       5) cmd_backup ;;
-      6) cmd_restart ;;
-      7) cmd_self_update ;;
-      8) exit 0 ;;
+      6) db_menu ;;
+      7) cmd_restart ;;
+      8) cmd_self_update ;;
+      9) exit 0 ;;
       *) : ;;
     esac
   done
@@ -1212,6 +1657,10 @@ main() {
       ;;
     backup)
       cmd_backup
+      ;;
+    db)
+      shift
+      cmd_db "$@"
       ;;
     restart)
       cmd_restart

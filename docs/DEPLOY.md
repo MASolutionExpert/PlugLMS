@@ -57,11 +57,30 @@ Running it again when the server is already current does nothing.
 | `status` | Container list + health check |
 | `logs` | Follow the app container logs |
 | `backup` | Manual database dump to `/opt/pluglms/backups/` |
+| `db <action>` | Database operations: `backup`, `restore`, `list`, `status`, `health`, `doctor`, `migrate` (see below) |
 | `restart` | Restart the stack |
 | `remove` | Stop everything and delete containers, data, and config (asks twice) |
 | `self-update` | Replace the deploy script itself with the newest one from `main` |
 | `menu` | Interactive menu (also the default when run from a terminal) |
 | `--version` | Print the deploy script version |
+
+## Database operations (`pluglms-deploy db`)
+
+PostgreSQL only. The app never migrates itself: migrations run through the
+one-shot `migrate` service, driven by the installer.
+
+| Action | What it does |
+| ------ | ------------ |
+| `db backup` | Gzip dump of the database into `/opt/pluglms/backups/` (mode 0600) |
+| `db restore FILE` | Restore a gzip dump. Asks for confirmation (or `--yes`), saves a safety backup of the current data first, stops the app, restores with `ON_ERROR_STOP=1`, migrates, restarts the app, and waits for health |
+| `db list` | List the backups, newest first |
+| `db status` | Same as `pluglms-deploy status` |
+| `db health` | Quick check: database accepts connections and the app answers `/api/health` |
+| `db doctor` | Read-only full check (containers, `pg_isready`, schema/`_prisma_migrations` state, schema parity, backup age) with one `[ok]/[warn]/[FAIL]` line per check; exit 1 on any `[FAIL]` |
+| `db migrate` | Apply pending migrations now (`prisma migrate deploy` + seed) |
+
+The database password never appears on a command line or in a log: `psql`
+runs inside the `db` container with its own environment.
 
 ## What lives where on the server
 
@@ -105,5 +124,6 @@ piping it through `curl | bash` can never start an interactive installer by acci
 
 ## Rollback
 
-Restore the pre-update database dump from `/opt/pluglms/backups/` and pin the previous
-release in `.env` (`IMAGE_TAG=0.2.0-alpha.30`), then `sudo pluglms-deploy restart`.
+Restore the pre-update database dump (`sudo pluglms-deploy db restore
+/opt/pluglms/backups/<dump>.sql.gz`) and pin the previous release in `.env`
+(`IMAGE_TAG=0.2.0-alpha.30`), then `sudo pluglms-deploy restart`.

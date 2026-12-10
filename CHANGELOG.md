@@ -5,6 +5,21 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.2] — pluglms-deploy 2.3.0
+
+### Added
+- `pluglms-deploy db` subcommand family: `backup`, `restore`, `list`, `status`,
+  `health`, `doctor`, `migrate` (plus `db help` and a `db` option in the
+  interactive menu).
+- `db doctor`: read-only database health report with one `[ok]/[warn]/[FAIL]`
+  line per check and exit code 1 on any failure.
+- `db restore`: confirmation, automatic safety backup of the current data,
+  `psql ON_ERROR_STOP=1` restore, migrate afterwards, app restart and a
+  health-gated finish.
+- `db migrate`: apply pending migrations on demand without updating.
+- Documented the database operations in `docs/DEPLOY.md` and
+  `PROJECT_RULES.md` §10.5.
+
 ## [0.2.1-alpha.1] — Unreleased
 
 ### Changed
