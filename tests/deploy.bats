@@ -157,7 +157,7 @@ lib() {
 }
 
 @test "install --help works when piped through bash" {
-  run bash -c "cat '${SCRIPT_PATH}' | bash -s -- install --help < /dev/null"
+  run bash -c "cat '${SCRIPT_PATH}' | bash -s -- install --help"
   [ "$status" -eq 0 ]
   [[ "$output" == *"pluglms-deploy install"* ]]
   [[ "$output" != *"Bad file descriptor"* ]]

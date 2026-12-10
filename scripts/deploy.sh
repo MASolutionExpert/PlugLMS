@@ -150,7 +150,7 @@ prompt_text() {
   # prompt_text <var> <question> [default] [secret]
   local __var="$1" __q="$2" __def="${3:-}" __secret="${4:-}" __ans=""
   printf -v "$__var" '%s' "$__def"
-  [ "$NONINTERACTIVE" -eq 1 ] && return 0
+  [ "${NONINTERACTIVE:-0}" -eq 1 ] && return 0
   [ "$CAN_PROMPT" -eq 1 ] || return 0
   if [ "$__secret" = "secret" ]; then
     printf '%b' "${C_CYAN}${__q}${C_RESET}" >&"$PROMPT_FD"
@@ -175,7 +175,7 @@ prompt_yes_no() {
   # prompt_yes_no <var> <question> <default: y|n>
   local __var="$1" __q="$2" __def="$3" __ans=""
   if [ "$__def" = "y" ]; then printf -v "$__var" '%s' "y"; else printf -v "$__var" '%s' "n"; fi
-  [ "$NONINTERACTIVE" -eq 1 ] && return 0
+  [ "${NONINTERACTIVE:-0}" -eq 1 ] && return 0
   [ "$CAN_PROMPT" -eq 1 ] || return 0
   printf '%b' "${C_CYAN}${__q} [y/n, default ${__def}]: ${C_RESET}" >&"$PROMPT_FD"
   if IFS= read -r __ans <&"$PROMPT_FD"; then
