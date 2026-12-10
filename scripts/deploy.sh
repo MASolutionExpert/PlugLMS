@@ -398,7 +398,15 @@ ENV_EOF
         POSTGRES_PASSWORD) reset=0; [ -z "$val" ] && reset=1 ;;
         JWT_ACCESS_SECRET|JWT_REFRESH_SECRET) [ "${#val}" -lt 32 ] && reset=1 ;;
         OTP_PEPPER) [ "${#val}" -lt 16 ] && reset=1 ;;
-        SETTINGS_ENCRYPTION_KEY) [ "${#val}" -ne 32 ] && [ "${#val}" -ne 64 ] && reset=1 ;;
+        SETTINGS_ENCRYPTION_KEY)
+          # The key decrypts the stored super-admin password; rotating it
+          # while a password is stored would break the seed and the login.
+          if [ -n "$(env_get "$target" "SUPER_ADMIN_PASSWORD_ENCRYPTED")" ]; then
+            reset=0
+            warn "Keeping SETTINGS_ENCRYPTION_KEY: the stored super-admin password is encrypted with it."
+          else
+            [ "${#val}" -ne 32 ] && [ "${#val}" -ne 64 ] && reset=1
+          fi ;;
       esac
       if [ "$reset" -eq 1 ]; then
         case "$key" in
