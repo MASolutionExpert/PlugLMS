@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.2.0
+# pluglms-deploy-version: 2.2.1
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.2.0"
+SCRIPT_VERSION="2.2.1"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -458,12 +458,24 @@ preflight_docker() {
 # Install
 # ============================================================
 
+# The tools image rejects anything shorter; validate here so the user is
+# asked again instead of the install dying half-way.
+validate_admin_password() {
+  local pw="$1"
+  if [ "${#pw}" -lt 12 ]; then
+    err "The super-admin password must be at least 12 characters (yours: ${#pw})."
+    return 1
+  fi
+  return 0
+}
+
 encrypt_super_admin_password() {
-  local pw="$1" out enc
+  local pw="$1" out enc reason
   info "Encrypting the super-admin password (never stored in plain text) ..."
   out="$(compose run --rm --entrypoint node -e "NEW_SUPER_ADMIN_PASSWORD=${pw}" migrate scripts/rotate-super-admin-password.js --encrypt-only 2>&1)" || {
     printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
-    fail "Password encryption failed. The install stopped so no plain password is stored."
+    reason="$(printf '%s\n' "$out" | tail -n 1)"
+    fail "Password encryption failed: ${reason:-unknown error}. The install stopped so no plain password is stored. Full output: ${LOG_FILE}"
   }
   enc="$(printf '%s\n' "$out" | sed -n 's/^ENCRYPTED=//p' | head -1)"
   if [ -z "$enc" ]; then
@@ -487,7 +499,7 @@ Options:
   --cert-email ADDR   Let's Encrypt email          (env PLUGLMS_CERT_EMAIL)
   --admin-user NAME   Super-admin username         (env PLUGLMS_ADMIN_USER, default superadmin)
   --admin-phone NUM   Super-admin phone            (env PLUGLMS_ADMIN_PHONE)
-  --admin-password PW Super-admin password; empty = generate one
+  --admin-password PW Super-admin password, min 12 chars; empty = generate one
                       (env PLUGLMS_ADMIN_PASSWORD)
   -h, --help          Show this help
 
@@ -568,9 +580,12 @@ cmd_install() {
     fi
     prompt_text admin_user "Super-admin username" "$admin_user"
     prompt_text admin_phone "Super-admin phone (optional, for SMS login)" "$admin_phone"
-    if [ -z "$admin_pw" ]; then
-      prompt_text admin_pw "Super-admin password (empty = generate a strong one)" "" secret
-    fi
+    while [ -z "$admin_pw" ]; do
+      prompt_text admin_pw "Super-admin password (min 12 chars; empty = keep/generate a strong one)" "" secret
+      if [ -n "$admin_pw" ] && ! validate_admin_password "$admin_pw"; then
+        admin_pw=""
+      fi
+    done
     echo ""
   else
     info "No terminal detected. Continuing without questions."
@@ -586,6 +601,9 @@ cmd_install() {
   elif [ -z "$admin_pw" ]; then
     admin_pw="$(gen_secret 12)"
     pw_generated=1
+  fi
+  if [ -n "$admin_pw" ] && ! validate_admin_password "$admin_pw"; then
+    fail "Pass a longer password: install --admin-password '...' (min 12 characters)."
   fi
 
   # Derived values
@@ -648,7 +666,13 @@ cmd_install() {
   wait_healthy "$port" || true
 
   if [ -n "$domain" ] && [ "$https" = "y" ]; then
-    setup_tls "$domain" "$cert_email" "$port" || warn "HTTPS setup failed. The app still serves HTTP on port ${port}."
+    if ! setup_tls "$domain" "$cert_email" "$port"; then
+      # With TLS failed the app is bound to 127.0.0.1 only and would be
+      # unreachable from outside: open it on 0.0.0.0 so HTTP still works.
+      warn "HTTPS setup failed. Falling back to plain HTTP on port ${port}."
+      env_set "$ENV_FILE" "APP_BIND" "0.0.0.0:"
+      run_silent "docker compose up -d (HTTP fallback)" compose up -d
+    fi
   fi
 
   install_global_command
@@ -843,7 +867,9 @@ cmd_remove() {
 # ============================================================
 
 install_global_command() {
-  if [ ! -f "$SELF_PATH" ]; then
+  # Refresh the on-disk copy when it differs ("$0" -ef is the same-file test),
+  # so a re-run of the one-liner always replaces the old script.
+  if [ ! -f "$SELF_PATH" ] || ! [ "$0" -ef "$SELF_PATH" ]; then
     as_root cp "$0" "$SELF_PATH" || return 0
   fi
   as_root chmod +x "$SELF_PATH" 2>/dev/null || true
