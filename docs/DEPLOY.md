@@ -42,7 +42,10 @@ sudo pluglms-deploy update
 ```
 
 The update dumps a gzip database backup to `/opt/pluglms/backups/`, heals the
-`.env` (fills missing keys, repairs boot-blocking values), resolves the newest
+`.env` (fills missing keys, repairs boot-blocking values), regenerates
+`/opt/pluglms/docker-compose.yml` from the current template (so a compose file
+written by an older installer cannot keep stale variable references that make
+`docker compose` print warnings), resolves the newest
 release tag from the GitHub API (prereleases included), pins `IMAGE_TAG` in `.env`,
 pulls the new image, recreates the containers (migrations run automatically through the
 one-shot `migrate` service), waits for `/api/health`, and prunes old images.
@@ -76,7 +79,7 @@ one-shot `migrate` service, driven by the installer.
 | `db list` | List the backups, newest first |
 | `db status` | Same as `pluglms-deploy status` |
 | `db health` | Quick check: database accepts connections and the app answers `/api/health` |
-| `db doctor` | Read-only full check (containers, `pg_isready`, schema/`_prisma_migrations` state, schema parity, backup age) with one `[ok]/[warn]/[FAIL]` line per check; exit 1 on any `[FAIL]` |
+| `db doctor` | Read-only full check (containers, `pg_isready`, schema/`_prisma_migrations` state, schema parity, backup age) with one `[ok]/[warn]/[FAIL]` line per check; compose stderr noise (interpolation warnings) never changes a check; exit 1 only on a `[FAIL]`. On schema drift it prints the `prisma migrate diff` output (full diff in `logs/deploy.log`) |
 | `db migrate` | Apply pending migrations now (`prisma migrate deploy` + seed) |
 
 The database password never appears on a command line or in a log: `psql`

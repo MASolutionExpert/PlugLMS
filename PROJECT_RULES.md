@@ -268,7 +268,8 @@ turning a healthy installation into a broken one.
 ### 10.5) Database operations (the `db` subcommand family)
 
 - PostgreSQL only. `pluglms-deploy db` offers `backup`, `restore`, `list`, `status`,
-  `health`, `doctor`, `migrate` plus a database menu in the interactive menu (option 6).
+  `health`, `doctor`, `migrate` plus a database menu in the interactive menu (option 5,
+  with backup, restore and doctor).
 - The application container never runs migrations. Only the one-shot `migrate`
   service does (`prisma migrate deploy` + seed), driven by the installer.
 - The database password never appears on a command line, in an argument list or in a

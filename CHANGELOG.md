@@ -5,6 +5,28 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.3] — pluglms-deploy 2.3.1
+
+### Fixed
+- `db doctor` no longer misreads checks when `docker compose` writes warnings to
+  stderr (for example `The "KAVENEGAR_OTP_TEMPLATE" variable is not set.` from a
+  stale compose file): every psql-based check now captures stdout only, so the
+  `SELECT 1` test, the PostgreSQL version and the `_prisma_migrations` count
+  cannot be polluted by compose noise.
+- `pluglms-deploy update` now regenerates `/opt/pluglms/docker-compose.yml` from
+  the current template, which removes stale `${KAVENEGAR_OTP_TEMPLATE}` style
+  references left by older installers (the source of those warnings).
+- `db doctor` exit code follows its contract again: 1 only when a `[FAIL]`
+  finding exists; warnings alone return 0.
+- The schema-parity check now prints the `prisma migrate diff` output on drift
+  (first lines on screen, full diff masked in `logs/deploy.log`) and says
+  "could not run the schema diff" when the diff errored without output, instead
+  of a misleading "run db migrate" advice.
+
+### Changed
+- Main menu option 5 is now the single **Database** entry (backup / restore /
+  doctor) and replaces the separate "Backup database" + "Database menu" entries.
+
 ## [0.2.1-alpha.2] — pluglms-deploy 2.3.0
 
 ### Added

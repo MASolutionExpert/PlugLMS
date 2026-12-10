@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.3.0
+# pluglms-deploy-version: 2.3.1
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.3.0"
+SCRIPT_VERSION="2.3.1"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -949,8 +949,11 @@ cmd_update() {
   [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here (${ENV_FILE} missing). Run: pluglms-deploy install"
   preflight_root
   # Heal the configuration too: fill missing keys and repair values that
-  # would stop the app from booting (same rules as install).
+  # would stop the app from booting (same rules as install), and regenerate
+  # the compose file (an install-time copy can be older than the current
+  # template; a stale template made compose print variable warnings).
   write_env_file "$INSTALL_DIR"
+  write_compose_file "$INSTALL_DIR"
   log_line "update start (v${SCRIPT_VERSION})"
 
   local current_tag latest_tag
@@ -1076,12 +1079,12 @@ db_health() {
 # Returns non-zero only when a [FAIL] finding exists.
 db_doctor() {
   db_require_install
-  local problems=0 pg_user pg_db out
+  local problems=0 failures=0 pg_user pg_db out
   pg_user="$(env_get "$ENV_FILE" "POSTGRES_USER")"
   pg_db="$(env_get "$ENV_FILE" "POSTGRES_DB")"
   db_ok()   { printf '%b\n' "  ${C_GREEN}[ok]${C_RESET}   ${*}"; }
   db_warn() { printf '%b\n' "  ${C_YELLOW}[warn]${C_RESET} ${*}"; problems=$((problems + 1)); }
-  db_fail() { printf '%b\n' "  ${C_RED}[FAIL]${C_RESET} ${*}"; problems=$((problems + 1)); }
+  db_fail() { printf '%b\n' "  ${C_RED}[FAIL]${C_RESET} ${*}"; problems=$((problems + 1)); failures=$((failures + 1)); }
 
   info "Database doctor (read-only checks)"
 
@@ -1099,21 +1102,23 @@ db_doctor() {
     db_fail "PostgreSQL does not accept connections"
   fi
 
-  out="$(db_psql -tAc 'SELECT 1' 2>&1 || true)"
+  # Stderr of docker compose (interpolation warnings and similar noise) is
+  # dropped here: only the psql answer may decide a check.
+  out="$(db_psql -tAc 'SELECT 1' 2>/dev/null || true)"
   if [ "$(printf '%s' "$out" | tr -d '[:space:]')" = "1" ]; then
     db_ok "query test (SELECT 1)"
   else
     db_fail "query test failed: $(mask_text "$(printf '%s' "$out" | tail -n 1)")"
   fi
 
-  out="$(db_psql -tAc 'SHOW server_version' 2>&1 || true)"
+  out="$(db_psql -tAc 'SHOW server_version' 2>/dev/null || true)"
   out="$(printf '%s' "$out" | tr -d '[:space:]')"
   case "$out" in
     ''|*[!0-9.]*) db_warn "could not read the PostgreSQL version" ;;
     *)            db_ok "PostgreSQL version: ${out}" ;;
   esac
 
-  out="$(db_psql -tAc "SELECT pg_size_pretty(pg_database_size('${pg_db}'))" 2>&1 || true)"
+  out="$(db_psql -tAc "SELECT pg_size_pretty(pg_database_size('${pg_db}'))" 2>/dev/null || true)"
   out="$(printf '%s' "$out" | tr -d '[:space:]')"
   case "$out" in
     ''|*error*|*Error*|*ERROR*) db_warn "could not read the database size" ;;
@@ -1139,7 +1144,7 @@ db_doctor() {
     db_warn "migrations may be pending or the status could not be read; run: pluglms-deploy db migrate"
   fi
 
-  out="$(db_psql -tAc 'SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL' 2>&1 || true)"
+  out="$(db_psql -tAc 'SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL' 2>/dev/null || true)"
   out="$(printf '%s' "$out" | tr -d '[:space:]')"
   case "$out" in
     0)                 db_ok "no failed or rolled-back migration rows" ;;
@@ -1147,8 +1152,9 @@ db_doctor() {
     *)                 db_fail "${out} unfinished or rolled-back migration row(s); check the logs" ;;
   esac
 
-  # Schema parity: compare the live database with the schema the migrations
-  # build. DATABASE_URL is expanded inside the container only, so the password
+  # Schema parity: compare the live database with prisma/schema.prisma
+  # (--exit-code: 0 = same schema, non-zero = differences or an error).
+  # DATABASE_URL is expanded inside the container only, so the password
   # never reaches a command line or a log.
   local parity_rc=0
   # shellcheck disable=SC2016
@@ -1156,9 +1162,20 @@ db_doctor() {
   log_line "db doctor: prisma migrate diff output:"
   printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
   if [ "$parity_rc" -eq 0 ]; then
-    db_ok "database schema matches the migrations (prisma migrate diff)"
+    db_ok "database schema matches prisma/schema.prisma (prisma migrate diff)"
+  elif [ -n "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
+    db_warn "schema drift: the database differs from prisma/schema.prisma (diff exit ${parity_rc})"
+    local diff_line shown=0
+    while IFS= read -r diff_line; do
+      [ -n "$diff_line" ] || continue
+      dim "         $(mask_text "$diff_line")"
+      shown=$((shown + 1))
+      [ "$shown" -ge 15 ] && { dim "         ... (full diff: ${LOG_FILE})"; break; }
+    done <<DIFF_EOF
+$(mask_text "$out")
+DIFF_EOF
   else
-    db_warn "database schema differs from the migrations (diff exit ${parity_rc}); run: pluglms-deploy db migrate"
+    db_warn "could not run the schema diff (exit ${parity_rc}); full output: ${LOG_FILE}"
   fi
 
   local newest mtime age_days
@@ -1177,12 +1194,18 @@ db_doctor() {
   fi
 
   echo ""
+  # The exit code follows the contract: 1 only when a [FAIL] finding exists,
+  # so warnings alone do not fail scripted runs.
+  if [ "$failures" -gt 0 ]; then
+    warn "Doctor result: ${problems} finding(s), including ${failures} failure(s)."
+    return 1
+  fi
   if [ "$problems" -eq 0 ]; then
     info "Doctor result: no problems found."
-    return 0
+  else
+    warn "Doctor result: ${problems} finding(s), no failures."
   fi
-  warn "Doctor result: ${problems} finding(s)."
-  return 1
+  return 0
 }
 
 # List the backups as a small table (newest first).
@@ -1310,7 +1333,7 @@ db_restore() {
   log_line "db restore done: ${file}"
 }
 
-# The database menu (option 6 in the main menu).
+# The database menu (option 5 in the main menu).
 db_menu() {
   init_prompt_io
   if [ "$CAN_PROMPT" -ne 1 ]; then
@@ -1322,13 +1345,10 @@ db_menu() {
     printf '%b\n' "${C_BOLD}Database menu${C_RESET}"
     echo " 1) Backup now"
     echo " 2) Restore from a backup"
-    echo " 3) List backups"
-    echo " 4) Health check"
-    echo " 5) Doctor (full database check)"
-    echo " 6) Apply pending migrations"
-    echo " 7) Back to the main menu"
+    echo " 3) Doctor (full database check)"
+    echo " 4) Back to the main menu"
     local choice="" f=""
-    printf '%b' "${C_CYAN}Choose [1-7]: ${C_RESET}" >&"$PROMPT_FD"
+    printf '%b' "${C_CYAN}Choose [1-4]: ${C_RESET}" >&"$PROMPT_FD"
     IFS= read -r choice <&"$PROMPT_FD" || return 0
     case "$choice" in
       1) cmd_db backup ;;
@@ -1336,11 +1356,8 @@ db_menu() {
         prompt_text f "Path of the backup file to restore" "${BACKUP_DIR}/"
         [ -n "$f" ] && cmd_db restore "$f"
         ;;
-      3) cmd_db list ;;
-      4) cmd_db health ;;
-      5) cmd_db doctor ;;
-      6) cmd_db migrate ;;
-      7) return 0 ;;
+      3) cmd_db doctor ;;
+      4) return 0 ;;
       *) : ;;
     esac
   done
@@ -1605,24 +1622,22 @@ menu() {
     echo " 2) Update PlugLMS"
     echo " 3) Status"
     echo " 4) Logs (Ctrl+C to stop)"
-    echo " 5) Backup database"
-    echo " 6) Database menu (restore, doctor, migrate)"
-    echo " 7) Restart"
-    echo " 8) Update this deploy script"
-    echo " 9) Exit"
+    echo " 5) Database (backup / restore / doctor)"
+    echo " 6) Restart"
+    echo " 7) Update this deploy script"
+    echo " 8) Exit"
     local choice=""
-    printf '%b' "${C_CYAN}Choose [1-9]: ${C_RESET}" >&"$PROMPT_FD"
+    printf '%b' "${C_CYAN}Choose [1-8]: ${C_RESET}" >&"$PROMPT_FD"
     IFS= read -r choice <&"$PROMPT_FD" || exit 0
     case "$choice" in
       1) cmd_install ;;
       2) cmd_update ;;
       3) cmd_status ;;
       4) cmd_logs ;;
-      5) cmd_backup ;;
-      6) db_menu ;;
-      7) cmd_restart ;;
-      8) cmd_self_update ;;
-      9) exit 0 ;;
+      5) db_menu ;;
+      6) cmd_restart ;;
+      7) cmd_self_update ;;
+      8) exit 0 ;;
       *) : ;;
     esac
   done

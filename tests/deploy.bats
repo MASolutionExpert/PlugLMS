@@ -411,8 +411,43 @@ APP_ENV_KEYS=(
 }
 
 @test "the main menu offers the database entry" {
-  grep -q 'Database menu (restore, doctor, migrate)' "${SCRIPT_PATH}"
+  grep -q 'Database (backup / restore / doctor)' "${SCRIPT_PATH}"
   grep -q 'db_menu ;;' "${SCRIPT_PATH}"
+}
+
+@test "the database menu offers backup, restore and doctor" {
+  grep -q 'Doctor (full database check)' "${SCRIPT_PATH}"
+  grep -q 'Restore from a backup' "${SCRIPT_PATH}"
+  ! grep -q 'Database menu (restore, doctor, migrate)' "${SCRIPT_PATH}"
+}
+
+@test "db doctor is not confused by compose stderr noise" {
+  d="$(mktemp -d)"
+  mkdir -p "${d}/backups" "${d}/logs"
+  : > "${d}/.env"; : > "${d}/compose.yml"
+  printf 'x' > "${d}/backups/pluglms-db-20260101-000000-manual.sql.gz"
+  # A compose/db_psql stub that reproduces the interpolation-warning noise:
+  # compose writes warning lines to stderr on every call; psql still answers.
+  stub='db_container_running() { return 0; }; compose() { printf "time=\"x\"level=warningmsg=\"noise\"\n" >&2; return 0; }; db_psql() { case "$*" in *"SELECT 1"*) printf "1\n" ;; *"server_version"*) printf "16.4\n" ;; *"pg_size_pretty"*) printf "10 MB\n" ;; *"_prisma_migrations"*) printf "0\n" ;; esac; }; curl() { return 1; }'
+  run lib "ENV_FILE='${d}/.env'; COMPOSE_FILE='${d}/compose.yml'; BACKUP_DIR='${d}/backups'; LOG_DIR='${d}/logs'; LOG_FILE='${d}/logs/deploy.log'; ${stub}; db_doctor"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"query test (SELECT 1)"* ]]
+  [[ "$output" != *"[FAIL]"* ]]
+  [[ "$output" == *"database size: 10MB"* ]]
+  [[ "$output" == *"PostgreSQL version: 16.4"* ]]
+  rm -rf "$d"
+}
+
+@test "db doctor shows the diff when the schema drifts" {
+  d="$(mktemp -d)"
+  mkdir -p "${d}/backups" "${d}/logs"
+  : > "${d}/.env"; : > "${d}/compose.yml"
+  printf 'x' > "${d}/backups/pluglms-db-20260101-000000-manual.sql.gz"
+  stub='db_container_running() { return 0; }; db_psql() { printf "1\n"; }; curl() { return 1; }; compose() { case "$*" in *"migrate diff"*) printf "ALTER TABLE fake"; return 1 ;; *"migrate status"*) printf "migrations are up to date"; return 0 ;; *) return 0 ;; esac; }'
+  run lib "ENV_FILE='${d}/.env'; COMPOSE_FILE='${d}/compose.yml'; BACKUP_DIR='${d}/backups'; LOG_DIR='${d}/logs'; LOG_FILE='${d}/logs/deploy.log'; ${stub}; db_doctor"
+  [[ "$output" == *"schema drift"* ]]
+  [[ "$output" == *"ALTER TABLE fake"* ]]
+  rm -rf "$d"
 }
 
 @test "usage documents the db subcommand" {
