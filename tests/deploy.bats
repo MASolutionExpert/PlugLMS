@@ -182,6 +182,56 @@ lib() {
   chmod -R u+w "$d" && rm -rf "$d"
 }
 
+# Charter section 10.1: every variable the application reads must exist in the
+# fresh .env template, in the compose environment map and in .env.example. The
+# lists here must be extended when the application reads a new variable.
+APP_ENV_KEYS=(
+  APP_ORIGIN JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER
+  SUPER_ADMIN_USERNAME SUPER_ADMIN_PHONE
+  SMS_PROVIDER ALLOW_CONSOLE_SMS KAVENEGAR_API_KEY KAVENEGAR_SENDER
+  PLUGNMEET_BASE_URL PLUGNMEET_API_KEY PLUGNMEET_API_SECRET
+  JOIN_LINK_TTL_HOURS
+  MAINTENANCE_ENABLED MAINTENANCE_INTERVAL_HOURS MAINTENANCE_DRY_RUN
+  EXAM_ATTEMPT_RETENTION_DAYS
+)
+
+@test "contract: every app variable exists in the fresh .env template" {
+  d="$(mktemp -d)"
+  lib "write_env_file '${d}'"
+  f="${d}/.env"
+  for key in "${APP_ENV_KEYS[@]}"; do
+    grep -q "^${key}=" "$f" || { echo "missing in .env template: $key"; return 1; }
+  done
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "contract: every app variable is passed to the compose app service" {
+  d="$(mktemp -d)"
+  lib "write_compose_file '${d}'"
+  f="${d}/docker-compose.yml"
+  for key in "${APP_ENV_KEYS[@]}"; do
+    grep -q "^      ${key}: " "$f" || { echo "missing in compose app env: $key"; return 1; }
+  done
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
+@test "contract: every app variable is documented in .env.example" {
+  for key in "${APP_ENV_KEYS[@]}"; do
+    grep -q "^${key}=" .env.example || { echo "missing in .env.example: $key"; return 1; }
+  done
+}
+
+@test "contract: dead variables are not in the template or the compose app env" {
+  d="$(mktemp -d)"
+  lib "write_env_file '${d}'"
+  lib "write_compose_file '${d}'"
+  for key in KAVENEGAR_OTP_TEMPLATE; do
+    ! grep -q "^${key}=" "${d}/.env"
+    ! grep -q "^      ${key}: " "${d}/docker-compose.yml"
+  done
+  chmod -R u+w "$d" && rm -rf "$d"
+}
+
 @test "install --help documents the admin password option" {
   run bash -c 'cat scripts/deploy.sh | bash -s -- install --help'
   [ "$status" -eq 0 ]

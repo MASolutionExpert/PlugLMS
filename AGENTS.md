@@ -22,6 +22,6 @@ Every agent working on this repository must:
 4. Before committing: `npm run build` and `npm run test` at the repository root must be green
    (`npm run typecheck` too when only types changed).
 5. **Language policy:** all developer-facing content (docs, comments, CI, Dockerfiles, scripts,
-   commits, release notes) is written in **English**. The only Persian in the repository is the
+   commits, changelog entries) is written in **English**. The only Persian in the repository is the
    product's user-facing UI (`app/` pages/layouts, `components/`, user-facing API messages, SMS
    template). See sections 8-9 of `PROJECT_RULES.md`.

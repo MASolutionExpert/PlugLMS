@@ -1,0 +1,143 @@
+# Changelog
+
+All notable changes to PlugLMS and its installer are recorded here, newest first.
+
+From now on, every release adds a brief entry to this file. Standalone
+`RELEASE_NOTES_*.md` files are no longer used.
+
+## [0.2.1-alpha.1] — Unreleased
+
+### Changed
+- Consolidated all release notes into this `CHANGELOG.md`; deleted every
+  `RELEASE_NOTES_*.md` file and `ATTENDANCE_CAPTURE_REVIEW.md` (its conclusion
+  already lives in `README.md`).
+- Installer (`pluglms-deploy`) bumped to **2.2.5**:
+  - Removed the dead `KAVENEGAR_OTP_TEMPLATE` key from the fresh `.env`
+    template, the upgrade fill list and the compose passthrough (the app never
+    reads it).
+  - Removed the dead `SUPER_ADMIN_PASSWORD_ENCRYPTED` passthrough from the
+    compose `app` service (only the `migrate`/`seed` services read it).
+  - Added installer contract tests (every app-required key must exist in the
+    fresh `.env` template and the compose environment map).
+- Documented the installer rules in `PROJECT_RULES.md` §10 so the installer
+  never leaves a healthy installation broken.
+- `.env.example` now pins `IMAGE_TAG=latest` instead of an old alpha tag.
+- Recorded local branch cleanup; removed stale branches
+  `backup/phase3-verified-dcf2b33`, `freebuff-base`, `phase3-verified`.
+
+## [0.2.0] — Stable
+
+First stable release, published from the owner-approved `v0.2.0-alpha.38`
+content. Identical to alpha.38; CI builds the `0.2.0` and `latest` images.
+
+## [0.2.0-alpha.38] — pluglms-deploy 2.2.4
+
+- `normalize_boot_env` repairs boot-blocking `.env` values in place: it rewrites
+  empty/broken secrets, resets a malformed `MAINTENANCE_ENABLED`, and fixes a
+  wrong `APP_ORIGIN`.
+- Install and update now gate success on the app actually answering
+  `/api/health` with 200; a failed gate never reports success.
+- Raw one-liner install prints `pluglms-deploy 2.2.4`.
+
+## [0.2.0-alpha.37] — pluglms-deploy 2.2.3
+
+- Rotated placeholder secrets on upgrade; removed the fallback JWT secret path.
+- Piped installs now place the script copy at `/usr/local/bin/pluglms-deploy`
+  before reading stdin.
+
+## [0.2.0-alpha.36] — pluglms-deploy 2.2.2
+
+- Added a `diagnose` subcommand: it inspects containers, `.env`, compose output
+  and health, and prints a repair plan.
+
+## [0.2.0-alpha.31..35] — installer v2 → single-file deploy.sh
+
+- Merged the multi-file installer into one self-contained `scripts/deploy.sh`
+  with `install | update | diagnose | backup | rollback | uninstall`.
+- Update flow re-checks health and can roll back to the previous image tag.
+
+## [0.2.0-alpha.30] — installer v3
+
+- installer v3: full-owning installer; pinned images; host firewall guidance.
+
+## [0.2.0-alpha.22..29] — installer v1 → v2
+
+- installer v2 replaced the v1 bootstrap: managed `.env`, generated secrets,
+  managed compose stack, backup/rollback support.
+
+## [0.2.0-alpha.21] — mirror fix
+
+- Fixed the deployment mirror so CI builds ship the right commits.
+
+## [0.2.0-alpha.20] — Postgres in the stack
+
+- Moved PostgreSQL into the managed compose stack; the installer no longer
+  touches a host database.
+
+## [0.2.0-alpha.19] — backup / rollback
+
+- Added `backup` and `rollback` subcommands to the installer.
+
+## [0.2.0-alpha.18] — SMS fail-closed
+
+- SMS failures no longer mask the underlying error; OTP delivery fails closed.
+
+## [0.2.0-alpha.17] — strict MAINTENANCE
+
+- `MAINTENANCE_ENABLED` accepts only strict boolean values; anything else fails
+  boot validation.
+
+## [0.2.0-alpha.15..16] — CI
+
+- CI builds and pushes the app and tools images on release; contract checks on
+  push.
+
+## [0.2.0-alpha.14] — tools container / encrypted password
+
+- Added a `tools` image that runs migrations and seeding; super-admin password
+  is stored encrypted (`SUPER_ADMIN_PASSWORD_ENCRYPTED`) via
+  `scripts/rotate-super-admin-password.js`.
+
+## [0.2.0-alpha.13] — DB paging
+
+- Added server-side paging to the largest admin tables.
+
+## [0.2.0-alpha.12] — atomic import / one-time links
+
+- CSV import became atomic per row; one-time join links.
+
+## [0.2.0-alpha.11] — OTP pepper / APP_ORIGIN
+
+- Added `OTP_PEPPER`; boot now validates `APP_ORIGIN`.
+
+## [0.2.0-alpha.10] — no fallback JWT secrets
+
+- Removed fallback JWT secrets: boot fails when secrets are missing or
+  placeholders.
+
+## [0.2.0-alpha.9] — host PostgreSQL
+
+- Switched from SQLite to PostgreSQL on the host (later moved into the stack in
+  alpha.20).
+
+## [0.2.0-alpha.8] — installer hardening
+
+- Hardened the first installer: secret generation, idempotent steps.
+
+## [0.2.0-alpha.7] — housekeeping
+
+- Repo housekeeping; removed dead code.
+
+## [0.2.0-alpha.6] — exam flow
+
+- Exam attempt flow with retention (`EXAM_ATTEMPT_RETENTION_DAYS`).
+
+## [0.2.0-alpha.5] — webhook attendance
+
+- Attendance capture via webhook; reviewed in `ATTENDANCE_CAPTURE_REVIEW.md`
+  (conclusion now in `README.md`).
+
+## [0.2.0-alpha.1..4] — phases 1–3
+
+- Initial phases: RBAC from the root, course/class/student management, OTP
+  login with SMS providers (Kavenegar + console), join links, sessions.

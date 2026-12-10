@@ -17,7 +17,7 @@ after approval does a version become **Stable**. No fake/demo features are built
 built from the root.
 
 **Language policy:** all developer-facing content (docs, comments, CI, Dockerfiles, scripts,
-commits, release notes) is written in **English**. The product's end-user interface (`app/`
+commits, changelog entries) is written in **English**. The product's end-user interface (`app/`
 pages/layouts, `components/`, user-facing API messages, SMS template) stays **Persian / RTL**. See
 sections 8-9 of `PROJECT_RULES.md`.
 

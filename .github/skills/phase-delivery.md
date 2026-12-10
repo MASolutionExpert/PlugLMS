@@ -31,8 +31,8 @@ Each feature = one back-end domain + its front-end surface, inside the same Next
    (e.g. `v0.2.0-alpha.1`).
 2. **Every change — however small — ships as its own new Prerelease.** No batched releases: the
    owner applies each prerelease on the server as soon as it is published.
-3. Publish a GitHub **Prerelease** with English release notes: what was built, what to test, how to
-   install/upgrade.
+3. Publish a GitHub **Prerelease**; keep its body short and in English (what was built, what to
+   test) and add a brief section to `CHANGELOG.md`. Standalone release-note files are not used.
 4. The release tag triggers `release.yml`, which builds and pushes the single `pluglms` image to
    GHCR.
 5. Owner installs/tests on the real server and approves.
@@ -45,6 +45,6 @@ Each feature = one back-end domain + its front-end surface, inside the same Next
 
 ## Language policy reminder
 
-Developer-facing text (comments, docs, CI, scripts, commits, release notes) is **English**. The
+Developer-facing text (comments, docs, CI, scripts, commits, changelog entries) is **English**. The
 product UI (`app/` pages/layouts, `components/`, user-facing API messages, SMS template) is
 **Persian RTL**.

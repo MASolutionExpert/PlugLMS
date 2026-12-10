@@ -18,11 +18,14 @@ project owner and cannot be changed without their approval.
 4. Only after the owner approves, that version is recorded and published as **Stable/Latest**.
 5. Versioning follows [SemVer](https://semver.org/): breaking change → Major, new feature → Minor,
    fix → Patch.
-6. Every release must have complete **Release Notes** (in English): what was built, what to test,
-   how to install/upgrade.
+6. Every release records a **brief entry in `CHANGELOG.md`** (in English, newest first, one section
+   per version): what was built, what to test, how to install/upgrade. Standalone
+   `RELEASE_NOTES_*.md` files are no longer used; the GitHub release body stays short and points to
+   `CHANGELOG.md`.
 
-> **Note on user-facing language:** release notes, docs and all repository/CI content are written in
-> **English** (see section 8). The *product UI* itself remains **Persian / RTL** (see section 9).
+> **Note on user-facing language:** changelog entries, docs and all repository/CI content are
+> written in **English** (see section 8). The *product UI* itself remains **Persian / RTL**
+> (see section 9).
 
 ## 2) Fixed technical rules (changed only with owner approval)
 
@@ -200,7 +203,7 @@ lost, and that every schema change is reviewable and reversible.
   documentation (`README.md`, `PROJECT_RULES.md`, `AGENTS.md`, `CLAUDE.md`), source-code comments,
   Prisma `schema.prisma` comments and migration SQL comments, seed descriptions, GitHub Actions
   workflows, Dockerfiles, `deploy/` scripts, `.env.example`, package descriptions, commit messages,
-  pull requests, issues and release notes.
+  pull requests, issues and changelog entries.
 - **Reason:** mixed Persian/English in code and configuration causes encoding and tooling problems
   (broken builds, unparseable files, confusing diffs, hard-to-search errors). Keeping the
   repository uniformly English keeps builds and CI reliable and the code searchable.
@@ -216,3 +219,48 @@ lost, and that every schema change is reviewable and reversible.
   message template. These reach the end user, so they stay Persian.
 - Everything that is **not** shown to an end user (logs, internal log messages, comments, docs, CI,
   scripts) is English per section 8.
+
+## 10) Installer rules (scripts/deploy.sh — the installer never breaks a healthy install)
+
+`scripts/deploy.sh` is the single self-contained server installer (`pluglms-deploy`: `install |`
+`update | diagnose | backup | rollback | uninstall`). It manages the whole stack: the `.env`, the
+secrets, the Compose project and the per-release GHCR images. These rules keep it from ever
+turning a healthy installation into a broken one.
+
+### 10.1) Environment contract (app ↔ installer)
+
+- Every variable the application reads (`process.env.*`, including the boot assertions in
+  `instrumentation.ts`) must exist in every place the installer owns:
+  1. the fresh `.env` template in `write_env_file`,
+  2. the upgrade fill list in `write_env_file`,
+  3. the embedded compose environment of the `app` service in `write_compose_file`
+     (tools-only variables such as `SUPER_ADMIN_PASSWORD_ENCRYPTED` belong to the
+     `migrate`/`seed` services, not to `app`),
+  4. `.env.example`.
+- A variable the application never reads must not be kept in or added to these places (dead keys
+  are removed, never accumulated).
+- `bats tests/deploy.bats` enforces this contract; every new application variable extends the test.
+
+### 10.2) Healing, not breaking
+
+- `normalize_boot_env` repairs boot-blocking `.env` values in place (missing/placeholder/too-short
+  secrets, a malformed `MAINTENANCE_ENABLED`, a wrong `APP_ORIGIN`) and logs what it repaired; the
+  application itself keeps its strict boot validation and must never be loosened to accept a
+  broken configuration.
+- `POSTGRES_PASSWORD` is never rotated: the database volume was initialized with it.
+- `SETTINGS_ENCRYPTION_KEY` is never rotated while `SUPER_ADMIN_PASSWORD_ENCRYPTED` is set — the
+  stored password would become undecryptable. Rotate the key only after re-issuing the
+  super-admin password.
+- `update` heals the `.env` first, then pulls the new images.
+
+### 10.3) Success is health-gated
+
+- `install` and `update` report success only after `/api/health` answers 200 (`wait_healthy`). A
+  failed gate never reports success; `update` rolls back to the previous image tag on failure.
+- A piped install (`curl … | bash`) never reads stdin: it first places the script copy at
+  `/usr/local/bin/pluglms-deploy`, then runs non-interactively with generated defaults.
+
+### 10.4) One tag everywhere
+
+- The `app` and `tools` images always run the same `IMAGE_TAG`. The operator upgrades the server
+  with `sudo pluglms-deploy update`; the installer bumps itself from the latest GitHub release.

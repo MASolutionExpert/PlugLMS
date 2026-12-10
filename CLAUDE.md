@@ -10,7 +10,7 @@ guarded by a permission; requests are validated with Zod; demo/fake code is forb
 secrets is forbidden.
 
 Language policy: developer-facing content (docs, comments, CI, Dockerfiles, scripts, commits,
-release notes) is written in **English**. The product's end-user UI (`app/` pages/layouts,
+changelog entries) is written in **English**. The product's end-user UI (`app/` pages/layouts,
 `components/`, user-facing API messages, SMS template) stays **Persian / RTL**. See sections 8-9 of
 `PROJECT_RULES.md`.
 

@@ -58,7 +58,7 @@ Then verify on a **clean** database before release (see Verification below).
 - **Rename** → two releases: (1) add new column, backfill idempotently, dual-write; (2) drop old
   column after owner confirms. Never rename-and-drop in one migration.
 - **Drop / narrow type** → owner approval + a migration that preserves data. If data cannot be
-  preserved, say so explicitly in the release notes.
+  preserved, say so explicitly in the release body and the `CHANGELOG.md` entry.
 
 ## Indexes & constraints
 
