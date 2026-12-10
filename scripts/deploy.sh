@@ -1,0 +1,883 @@
+#!/usr/bin/env bash
+# pluglms-deploy-version: 2.0.0
+#
+# PlugLMS one-command installer and updater (server side).
+#
+# Install:  curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh -o pluglms-deploy.sh && bash pluglms-deploy.sh install
+# Update:   sudo bash /opt/pluglms/deploy.sh update   (or: sudo pluglms-deploy update)
+#
+# The script deploys PlugLMS with Docker Compose using prebuilt images from
+# GHCR (per release tag). It never builds on the server and never clones the
+# repository. See docs/DEPLOY.md.
+
+set -o pipefail
+
+# ============================================================
+# Constants
+# ============================================================
+
+SCRIPT_VERSION="2.0.0"
+
+APP_NAME="pluglms"
+INSTALL_DIR="/opt/pluglms"
+LOG_DIR="${INSTALL_DIR}/logs"
+LOG_FILE="${LOG_DIR}/deploy.log"
+BACKUP_DIR="${INSTALL_DIR}/backups"
+ENV_FILE="${INSTALL_DIR}/.env"
+COMPOSE_FILE="${INSTALL_DIR}/docker-compose.yml"
+SELF_PATH="${INSTALL_DIR}/deploy.sh"
+GLOBAL_CMD="/usr/local/bin/pluglms-deploy"
+
+GHCR_OWNER="masolutionexpert"
+APP_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms"
+TOOLS_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms-tools"
+DB_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms-postgres:16-alpine"
+
+REPO_SLUG="MASolutionExpert/PlugLMS"
+RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/scripts/deploy.sh"
+
+DEFAULT_PORT="8080"
+DEFAULT_USER="superadmin"
+
+# ============================================================
+# Output helpers (Songbird-style UX)
+# ============================================================
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  C_RESET='\033[0m'
+  C_BOLD='\033[1m'
+  C_DIM='\033[2m'
+  C_GREEN='\033[32m'
+  C_YELLOW='\033[33m'
+  C_RED='\033[31m'
+  C_CYAN='\033[36m'
+else
+  C_RESET='' C_BOLD='' C_DIM='' C_GREEN='' C_YELLOW='' C_RED='' C_CYAN=''
+fi
+
+info()  { printf '%b\n' "${C_GREEN}==> ${C_RESET}${C_BOLD}${*}${C_RESET}"; }
+warn()  { printf '%b\n' "${C_YELLOW}warning:${C_RESET} ${*}"; }
+err()   { printf '%b\n' "${C_RED}error:${C_RESET} ${*}" >&2; }
+dim()   { printf '%b\n' "${C_DIM}${*}${C_RESET}"; }
+
+fail() {
+  err "${*}"
+  [ -d "$LOG_DIR" ] && printf '[%s] FAILED: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG_FILE" 2>/dev/null
+  exit 1
+}
+
+# Append a line to the deployment log. Never fails the run.
+log_line() {
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
+  printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+# ============================================================
+# Secret masking
+# ============================================================
+
+MASKED_SECRETS=()
+
+register_secret() {
+  if [ -n "${1:-}" ]; then
+    MASKED_SECRETS+=("$1")
+  fi
+}
+
+# Replace every registered secret with **** in the given text.
+mask_text() {
+  local text="$1" secret
+  for secret in ${MASKED_SECRETS[@]+"${MASKED_SECRETS[@]}"}; do
+    [ -n "$secret" ] || continue
+    text="${text//"$secret"/****}"
+  done
+  printf '%s' "$text"
+}
+
+# Run a command whose output may contain secrets. Only the label and the
+# masked output reach the log; raw arguments are never logged.
+run_silent() {
+  local label="$1"
+  shift
+  local out status
+  log_line "Running: ${label}"
+  out="$("$@" 2>&1)"
+  status=$?
+  if [ -n "$out" ]; then
+    printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
+  fi
+  if [ "$status" -ne 0 ]; then
+    fail "Command failed (${label}). Full output was written to ${LOG_FILE}."
+  fi
+  return 0
+}
+
+# ============================================================
+# Privilege helper
+# ============================================================
+
+# Run a command as root (directly, or through sudo when not root).
+as_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    sudo -E "$@"
+  fi
+}
+
+# ============================================================
+# Prompt helpers (read from the terminal, safe under curl | bash)
+# ============================================================
+
+PROMPT_FD=3
+
+init_prompt_io() {
+  if { exec 3>/dev/tty; } 2>/dev/null; then
+    PROMPT_FD=3
+  else
+    PROMPT_FD=0
+  fi
+}
+
+prompt_text() {
+  # prompt_text <var> <question> [default] [secret]
+  local __var="$1" __q="$2" __def="${3:-}" __secret="${4:-}" __ans=""
+  if [ "$NONINTERACTIVE" -eq 1 ]; then
+    printf -v "$__var" '%s' "$__def"
+    return 0
+  fi
+  if [ "$__secret" = "secret" ]; then
+    printf '%b' "${C_CYAN}${__q}${C_RESET}" >&"$PROMPT_FD"
+    IFS= read -rs __ans <&"$PROMPT_FD" || fail "Cannot read input (no terminal). Re-run with 'install --yes' for non-interactive mode."
+    printf '\n' >&"$PROMPT_FD"
+  else
+    if [ -n "$__def" ]; then
+      printf '%b' "${C_CYAN}${__q} [${__def}]: ${C_RESET}" >&"$PROMPT_FD"
+    else
+      printf '%b' "${C_CYAN}${__q}: ${C_RESET}" >&"$PROMPT_FD"
+    fi
+    IFS= read -r __ans <&"$PROMPT_FD" || fail "Cannot read input (no terminal). Re-run with 'install --yes' for non-interactive mode."
+  fi
+  if [ -z "$__ans" ]; then
+    printf -v "$__var" '%s' "$__def"
+  else
+    printf -v "$__var" '%s' "$__ans"
+  fi
+}
+
+prompt_yes_no() {
+  # prompt_yes_no <var> <question> <default: y|n>
+  local __var="$1" __q="$2" __def="$3" __ans=""
+  if [ "$NONINTERACTIVE" -eq 1 ]; then
+    if [ "$__def" = "y" ]; then printf -v "$__var" '%s' "y"; else printf -v "$__var" '%s' "n"; fi
+    return 0
+  fi
+  printf '%b' "${C_CYAN}${__q} [y/n, default ${__def}]: ${C_RESET}" >&"$PROMPT_FD"
+  IFS= read -r __ans <&"$PROMPT_FD" || fail "Cannot read input (no terminal)."
+  case "$__ans" in
+    y|Y|yes|YES) printf -v "$__var" '%s' "y" ;;
+    n|N|no|NO)   printf -v "$__var" '%s' "n" ;;
+    *)           printf -v "$__var" '%s' "$__def" ;;
+  esac
+}
+
+# ============================================================
+# Version helpers
+# ============================================================
+
+# Strip a leading "v" from a release tag: v0.2.0-alpha.31 -> 0.2.0-alpha.31
+strip_v() {
+  local tag="$1"
+  printf '%s' "${tag#v}"
+}
+
+# Read the newest release tag (prereleases included, drafts excluded).
+fetch_latest_tag() {
+  local json tag
+  json="$(curl -fsSL --max-time 30 "https://api.github.com/repos/${REPO_SLUG}/releases?per_page=1")" || return 1
+  tag="$(printf '%s\n' "$json" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$tag" ] || return 1
+  printf '%s' "$tag"
+}
+
+# Compare semantic-ish versions: returns 0 if $1 > $2.
+version_gt() {
+  local a="$1" b="$2"
+  [ "$a" != "$b" ] || return 1
+  local lower
+  lower="$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -1)"
+  [ "$lower" = "$b" ]
+}
+
+# Read the version marker on line 2 of a deploy script.
+read_script_version_header() {
+  sed -n '2s/^# pluglms-deploy-version: //p' "$1" 2>/dev/null
+}
+
+# ============================================================
+# .env helpers
+# ============================================================
+
+env_get() {
+  # env_get <file> <key>
+  local file="$1" key="$2"
+  grep -m1 "^${key}=" "$file" 2>/dev/null | cut -d= -f2- || true
+}
+
+env_set() {
+  # env_set <file> <key> <value>
+  local file="$1" key="$2" value="$3" tmp
+  tmp="$(mktemp)"
+  if grep -q "^${key}=" "$file" 2>/dev/null; then
+    awk -v k="$key" -v v="$value" 'BEGIN { FS = "=" } $1 == k { print k "=" v; next } { print }' "$file" > "$tmp"
+  else
+    { cat "$file" 2>/dev/null; printf '%s=%s\n' "$key" "$value"; } > "$tmp"
+  fi
+  mv "$tmp" "$file"
+}
+
+# ============================================================
+# Secret generation
+# ============================================================
+
+gen_secret() {
+  # gen_secret <hex-bytes>
+  openssl rand -hex "$1"
+}
+
+# ============================================================
+# File writers
+# ============================================================
+
+# Write the production docker-compose.yml (embedded, no build on server).
+write_compose_file() {
+  local dir="$1" target
+  target="${dir}/docker-compose.yml"
+  cat > "$target" <<'COMPOSE_EOF'
+name: pluglms
+
+services:
+  db:
+    image: ${DB_IMAGE}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    image: ${APP_IMAGE}:${IMAGE_TAG}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+    restart: "no"
+
+  app:
+    image: ${APP_IMAGE}:${IMAGE_TAG}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    ports:
+      - "${APP_BIND}${APP_PORT}:8080"
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      HOSTNAME: 0.0.0.0
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
+      APP_ORIGIN: ${APP_ORIGIN}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY}
+      OTP_PEPPER: ${OTP_PEPPER}
+      SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME}
+      SUPER_ADMIN_ENCRYPTED_PASSWORD: ${SUPER_ADMIN_ENCRYPTED_PASSWORD}
+      SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE}
+      SMS_PROVIDER: ${SMS_PROVIDER}
+      KAVENEGAR_API_KEY: ${KAVENEGAR_API_KEY}
+      KAVENEGAR_SENDER: ${KAVENEGAR_SENDER}
+      KAVENEGAR_OTP_TEMPLATE: ${KAVENEGAR_OTP_TEMPLATE}
+      ALLOW_CONSOLE_SMS: ${ALLOW_CONSOLE_SMS}
+      JOIN_LINK_TTL_HOURS: ${JOIN_LINK_TTL_HOURS}
+
+volumes:
+  db-data:
+COMPOSE_EOF
+  chmod 600 "$target"
+}
+
+# Ensure the .env exists and every required key is present.
+write_env_file() {
+  local dir="$1" target
+  target="${dir}/.env"
+  mkdir -p "$dir"
+
+  if [ ! -f "$target" ]; then
+    cat > "$target" <<ENV_EOF
+# PlugLMS deployment configuration
+# Generated by pluglms-deploy v${SCRIPT_VERSION}. Keep this file private.
+
+IMAGE_TAG=latest
+DB_IMAGE=${DB_IMAGE}
+
+POSTGRES_USER=pluglms
+POSTGRES_DB=pluglms
+POSTGRES_PASSWORD=$(gen_secret 24)
+
+APP_BIND=
+APP_PORT=${DEFAULT_PORT}
+APP_ORIGIN=http://localhost:${DEFAULT_PORT}
+
+JWT_ACCESS_SECRET=$(gen_secret 32)
+JWT_REFRESH_SECRET=$(gen_secret 32)
+SETTINGS_ENCRYPTION_KEY=$(gen_secret 32)
+OTP_PEPPER=$(gen_secret 24)
+
+SUPER_ADMIN_USERNAME=${DEFAULT_USER}
+SUPER_ADMIN_ENCRYPTED_PASSWORD=
+SUPER_ADMIN_PHONE=
+
+SMS_PROVIDER=console
+KAVENEGAR_API_KEY=
+KAVENEGAR_SENDER=
+KAVENEGAR_OTP_TEMPLATE=
+ALLOW_CONSOLE_SMS=true
+
+JOIN_LINK_TTL_HOURS=48
+ENV_EOF
+    chmod 600 "$target"
+  else
+    # Fill in any missing keys on upgrade (existing values are preserved).
+    local key
+    for key in IMAGE_TAG DB_IMAGE POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD \
+               APP_BIND APP_PORT APP_ORIGIN \
+               JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER \
+               SUPER_ADMIN_USERNAME SUPER_ADMIN_ENCRYPTED_PASSWORD SUPER_ADMIN_PHONE \
+               SMS_PROVIDER KAVENEGAR_API_KEY KAVENEGAR_SENDER KAVENEGAR_OTP_TEMPLATE \
+               ALLOW_CONSOLE_SMS JOIN_LINK_TTL_HOURS; do
+      if [ -z "$(env_get "$target" "$key")" ]; then
+        case "$key" in
+          DB_IMAGE) env_set "$target" "$key" "$DB_IMAGE" ;;
+          POSTGRES_PASSWORD|JWT_ACCESS_SECRET|JWT_REFRESH_SECRET) env_set "$target" "$key" "$(gen_secret 32)" ;;
+          SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
+          OTP_PEPPER) env_set "$target" "$key" "$(gen_secret 24)" ;;
+          SUPER_ADMIN_USERNAME) env_set "$target" "$key" "$DEFAULT_USER" ;;
+          SMS_PROVIDER) env_set "$target" "$key" "console" ;;
+          ALLOW_CONSOLE_SMS) env_set "$target" "$key" "true" ;;
+          JOIN_LINK_TTL_HOURS) env_set "$target" "$key" "48" ;;
+          APP_PORT) env_set "$target" "$key" "$DEFAULT_PORT" ;;
+        esac
+      fi
+    done
+  fi
+}
+
+# ============================================================
+# Docker Compose helpers
+# ============================================================
+
+compose() {
+  as_root docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+}
+
+wait_healthy() {
+  local port="$1" tries="${2:-40}" i=1 url code=""
+  url="http://127.0.0.1:${port}/api/health"
+  info "Waiting for the app to become healthy at ${url} ..."
+  while [ "$i" -le "$tries" ]; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)"
+    if [ "$code" = "200" ]; then
+      info "App is healthy."
+      return 0
+    fi
+    sleep 3
+    i=$((i + 1))
+  done
+  warn "App did not answer /api/health after $((tries * 3)) seconds. Check: pluglms-deploy logs"
+  return 1
+}
+
+# ============================================================
+# Preflight
+# ============================================================
+
+preflight_root() {
+  if [ "$(id -u)" -ne 0 ] && ! sudo -n true 2>/dev/null; then
+    info "This script needs root rights. Asking for the sudo password ..."
+    sudo -v || fail "sudo is required."
+  fi
+}
+
+preflight_docker() {
+  if as_root docker info >/dev/null 2>&1; then
+    return 0
+  fi
+  info "Docker is missing. Installing Docker (get.docker.com) ..."
+  run_silent "install docker" bash -c "curl -fsSL https://get.docker.com | sh"
+  as_root systemctl enable --now docker >/dev/null 2>&1 || true
+  as_root docker info >/dev/null 2>&1 || fail "Docker installation failed."
+  info "Docker installed."
+}
+
+# ============================================================
+# Install
+# ============================================================
+
+encrypt_super_admin_password() {
+  local pw="$1" out enc
+  info "Encrypting the super-admin password (never stored in plain text) ..."
+  out="$(compose run --rm --entrypoint node -e "NEW_SUPER_ADMIN_PASSWORD=${pw}" tools scripts/rotate-super-admin-password.js --encrypt-only 2>&1)" || {
+    printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
+    fail "Password encryption failed. The install stopped so no plain password is stored."
+  }
+  enc="$(printf '%s\n' "$out" | sed -n 's/^ENCRYPTED=//p' | head -1)"
+  if [ -z "$enc" ]; then
+    printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
+    fail "Password encryption produced no payload. The install stopped so no plain password is stored."
+  fi
+  env_set "$ENV_FILE" "SUPER_ADMIN_ENCRYPTED_PASSWORD" "$enc"
+  register_secret "$enc"
+  info "Password encrypted and saved."
+}
+
+cmd_install() {
+  NONINTERACTIVE="${NONINTERACTIVE:-0}"
+  local want_yes="${1:-}"
+  [ "$want_yes" = "--yes" ] && NONINTERACTIVE=1
+
+  preflight_root
+  init_prompt_io
+  mkdir -p "$INSTALL_DIR" "$LOG_DIR"
+  log_line "install start (v${SCRIPT_VERSION})"
+
+  local port="${DEFAULT_PORT}" domain="" https="n" admin_user="${DEFAULT_USER}" admin_phone="" cert_email=""
+  local origin app_bind=""
+  local admin_pw="$(gen_secret 12)"
+
+  if [ "$NONINTERACTIVE" -eq 1 ]; then
+    info "Non-interactive install with default values."
+  else
+    echo ""
+    dim "PlugLMS installer v${SCRIPT_VERSION} — press Enter to accept the default."
+    echo ""
+    prompt_text port "HTTP port for the app" "$DEFAULT_PORT"
+    prompt_text domain "Public domain (empty = skip, use http://SERVER_IP:port)"
+    if [ -n "$domain" ]; then
+      prompt_yes_no https "Set up HTTPS with certbot for ${domain}?" "y"
+      if [ "$https" = "y" ]; then
+        prompt_text cert_email "Email for Let's Encrypt (empty = register without email)"
+      fi
+    fi
+    prompt_text admin_user "Super-admin username" "$DEFAULT_USER"
+    prompt_text admin_phone "Super-admin phone (optional, for SMS login)"
+    echo ""
+  fi
+
+  # Derived values
+  case "$port" in ''|*[!0-9]*) fail "Port must be a number (got: ${port})." ;; esac
+  if [ -n "$domain" ] && [ "$https" = "y" ]; then
+    origin="https://${domain}"
+    app_bind="127.0.0.1:"
+  elif [ -n "$domain" ]; then
+    origin="http://${domain}"
+    app_bind="0.0.0.0:"
+  else
+    local ip=""
+    ip="$(curl -4s --max-time 5 https://api.ipify.org || true)"
+    [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    [ -n "$ip" ] || ip="127.0.0.1"
+    origin="http://${ip}:${port}"
+    app_bind="0.0.0.0:"
+    warn "No domain given. APP_ORIGIN is ${origin}. Edit ${ENV_FILE} later if it changes."
+  fi
+
+  info "Writing configuration in ${INSTALL_DIR} ..."
+  write_compose_file "$INSTALL_DIR"
+  write_env_file "$INSTALL_DIR"
+  env_set "$ENV_FILE" "APP_PORT" "$port"
+  env_set "$ENV_FILE" "APP_ORIGIN" "$origin"
+  env_set "$ENV_FILE" "APP_BIND" "$app_bind"
+  env_set "$ENV_FILE" "SUPER_ADMIN_USERNAME" "$admin_user"
+  env_set "$ENV_FILE" "SUPER_ADMIN_PHONE" "$admin_phone"
+
+  # Secrets in .env must never leak into logs.
+  register_secret "$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")"
+  register_secret "$(env_get "$ENV_FILE" "JWT_ACCESS_SECRET")"
+  register_secret "$(env_get "$ENV_FILE" "JWT_REFRESH_SECRET")"
+  register_secret "$(env_get "$ENV_FILE" "SETTINGS_ENCRYPTION_KEY")"
+  register_secret "$(env_get "$ENV_FILE" "OTP_PEPPER")"
+
+  preflight_docker
+
+  info "Pulling images (this can take a few minutes) ..."
+  run_silent "docker compose pull" compose pull db tools app
+
+  encrypt_super_admin_password "$admin_pw"
+
+  info "Starting PlugLMS ..."
+  run_silent "docker compose up -d" compose up -d
+
+  wait_healthy "$port" || true
+
+  if [ -n "$domain" ] && [ "$https" = "y" ]; then
+    setup_tls "$domain" "$cert_email" "$port" || warn "HTTPS setup failed. The app still serves HTTP on port ${port}."
+  fi
+
+  install_global_command
+
+  # Record the deployed tag for future updates.
+  local installed_tag
+  installed_tag="$(fetch_latest_tag 2>/dev/null || true)"
+  [ -n "$installed_tag" ] || installed_tag="latest"
+  env_set "$ENV_FILE" "IMAGE_TAG" "$(strip_v "$installed_tag")"
+  run_silent "apply pinned tag" compose up -d
+
+  print_success_frame "$admin_pw" "$port" "$origin"
+  log_line "install done"
+}
+
+setup_tls() {
+  local domain="$1" email="$2" port="${3:-80}" email_args=""
+  info "Setting up nginx and HTTPS for ${domain} ..."
+  export DEBIAN_FRONTEND=noninteractive
+  run_silent "install nginx+certbot" as_root bash -c "apt-get update -qq && apt-get install -y -qq nginx certbot python3-certbot-nginx"
+  as_root bash -c "cat > /etc/nginx/sites-available/pluglms <<'NGINX_EOF'
+server {
+    listen 80;
+    server_name ${domain};
+
+    location / {
+        proxy_pass http://127.0.0.1:${port};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \"upgrade\";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+NGINX_EOF"
+  as_root ln -sf /etc/nginx/sites-available/pluglms /etc/nginx/sites-enabled/pluglms
+  as_root rm -f /etc/nginx/sites-enabled/default
+  as_root nginx -t || return 1
+  as_root systemctl reload nginx || as_root systemctl restart nginx || return 1
+  if [ -n "$email" ]; then
+    email_args="-m ${email} --no-eff-email"
+  else
+    email_args="--register-unsafely-without-email"
+  fi
+  run_silent "certbot" as_root certbot --nginx -d "$domain" --non-interactive --agree-tos $email_args
+  info "HTTPS is set up for https://${domain}"
+}
+
+# ============================================================
+# Update
+# ============================================================
+
+cmd_update() {
+  [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here (${ENV_FILE} missing). Run: pluglms-deploy install"
+  preflight_root
+  log_line "update start (v${SCRIPT_VERSION})"
+
+  local current_tag latest_tag
+  current_tag="$(env_get "$ENV_FILE" "IMAGE_TAG")"
+  current_tag="${current_tag:-latest}"
+  info "Current tag: ${current_tag}"
+
+  info "Looking up the newest release ..."
+  latest_tag="$(fetch_latest_tag || true)"
+  if [ -z "$latest_tag" ]; then
+    warn "Could not reach the GitHub API. Keeping the current tag."
+  else
+    local target
+    target="$(strip_v "$latest_tag")"
+    if version_gt "$target" "$current_tag" || [ "$current_tag" = "latest" ]; then
+      info "Updating to ${target} ..."
+      env_set "$ENV_FILE" "IMAGE_TAG" "$target"
+    else
+      info "Already on the newest release (${current_tag}). Nothing to update."
+      return 0
+    fi
+  fi
+
+  make_backup "pre-update" || warn "Backup failed; continuing with the update."
+
+  info "Pulling the new image ..."
+  run_silent "docker compose pull" compose pull app
+  info "Restarting with the new image ..."
+  run_silent "docker compose up -d" compose up -d
+
+  local port
+  port="$(env_get "$ENV_FILE" "APP_PORT")"
+  port="${port:-${DEFAULT_PORT}}"
+  wait_healthy "$port" || true
+
+  as_root docker image prune -f >/dev/null 2>&1 || true
+  info "Update done. Running tag: $(env_get "$ENV_FILE" "IMAGE_TAG")"
+  log_line "update done"
+}
+
+# ============================================================
+# Backup / restore helpers
+# ============================================================
+
+make_backup() {
+  local label="${1:-manual}" file
+  [ -f "$ENV_FILE" ] || fail "No installation found (${ENV_FILE} missing)."
+  mkdir -p "$BACKUP_DIR"
+  file="${BACKUP_DIR}/pluglms-db-$(date +%Y%m%d-%H%M%S)-${label}.sql.gz"
+  local pg_user pg_db
+  pg_user="$(env_get "$ENV_FILE" "POSTGRES_USER")"
+  pg_db="$(env_get "$ENV_FILE" "POSTGRES_DB")"
+  info "Backing up the database to ${file} ..."
+  compose exec -T db pg_dump -U "$pg_user" "$pg_db" | gzip > "$file" \
+    || fail "Backup failed (pg_dump)."
+  chmod 600 "$file"
+  info "Backup done."
+}
+
+# ============================================================
+# Small commands
+# ============================================================
+
+cmd_status() {
+  [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here."
+  info "PlugLMS status"
+  dim "  Install dir : ${INSTALL_DIR}"
+  dim "  Config      : ${ENV_FILE}"
+  dim "  Image tag   : $(env_get "$ENV_FILE" "IMAGE_TAG")"
+  dim "  Origin      : $(env_get "$ENV_FILE" "APP_ORIGIN")"
+  echo ""
+  compose ps
+  echo ""
+  local port
+  port="$(env_get "$ENV_FILE" "APP_PORT")"
+  if curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${port}/api/health" | grep -q 200; then
+    info "Health check: OK"
+  else
+    warn "Health check: NOT responding. Try: pluglms-deploy logs"
+  fi
+}
+
+cmd_logs() {
+  [ -f "$COMPOSE_FILE" ] || fail "PlugLMS is not installed here."
+  compose logs -f --tail=100 app
+}
+
+cmd_restart() {
+  [ -f "$COMPOSE_FILE" ] || fail "PlugLMS is not installed here."
+  info "Restarting PlugLMS ..."
+  run_silent "docker compose restart" compose restart
+  info "Restarted."
+}
+
+cmd_backup() {
+  preflight_root
+  make_backup "manual"
+}
+
+cmd_remove() {
+  preflight_root
+  [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here."
+  local answer="n"
+  if [ "${NONINTERACTIVE:-0}" -eq 1 ]; then
+    answer="y"
+  else
+    init_prompt_io
+    prompt_yes_no answer "This DELETES all PlugLMS data (database volume included). Continue?" "n"
+  fi
+  [ "$answer" = "y" ] || { info "Aborted. Nothing was removed."; return 0; }
+  info "Stopping and removing containers and data ..."
+  run_silent "docker compose down -v" compose down -v --remove-orphans
+  as_root rm -f /etc/nginx/sites-enabled/pluglms /etc/nginx/sites-available/pluglms
+  as_root nginx -t >/dev/null 2>&1 && as_root systemctl reload nginx >/dev/null 2>&1 || true
+  as_root rm -rf "$INSTALL_DIR"
+  as_root rm -f "$GLOBAL_CMD"
+  info "PlugLMS was removed from this server."
+}
+
+# ============================================================
+# Self-update (update this script itself)
+# ============================================================
+
+install_global_command() {
+  if [ ! -f "$SELF_PATH" ]; then
+    as_root cp "$0" "$SELF_PATH" || return 0
+  fi
+  as_root chmod +x "$SELF_PATH" 2>/dev/null || true
+  as_root bash -c "cat > ${GLOBAL_CMD} <<'CMD_EOF'
+#!/usr/bin/env bash
+exec bash ${SELF_PATH} \"\$@\"
+CMD_EOF"
+  as_root chmod +x "$GLOBAL_CMD" 2>/dev/null || true
+  info "Installed the global command: ${GLOBAL_CMD}"
+}
+
+cmd_self_update() {
+  preflight_root
+  info "Downloading the newest pluglms-deploy ..."
+  local tmp
+  tmp="$(mktemp)"
+  curl -fsSL "$RAW_URL" -o "$tmp" || fail "Could not download ${RAW_URL}"
+  local new_version
+  new_version="$(read_script_version_header "$tmp")"
+  [ -n "$new_version" ] || fail "The downloaded file has no version marker. Aborting."
+  bash -n "$tmp" || fail "The downloaded script is not valid bash. Aborting."
+  local cur_on_disk="none"
+  [ -f "$SELF_PATH" ] && cur_on_disk="$(read_script_version_header "$SELF_PATH" || echo none)"
+  mkdir -p "$INSTALL_DIR"
+  as_root cp "$tmp" "$SELF_PATH" || fail "Could not write ${SELF_PATH}."
+  as_root chmod +x "$SELF_PATH"
+  rm -f "$tmp"
+  install_global_command
+  info "pluglms-deploy updated: ${cur_on_disk} -> ${new_version}"
+}
+
+# ============================================================
+# Menu / usage
+# ============================================================
+
+print_success_frame() {
+  local pw="$1" port="$2" origin="$3"
+  echo ""
+  printf '%b\n' "${C_GREEN}${C_BOLD}+------------------------------------------------------+${C_RESET}"
+  printf '%b\n' "${C_GREEN}${C_BOLD}|            PlugLMS installed successfully            |${C_RESET}"
+  printf '%b\n' "${C_GREEN}${C_BOLD}+------------------------------------------------------+${C_RESET}"
+  printf '%b\n' "  Address : ${C_BOLD}${origin}${C_RESET}"
+  printf '%b\n' "  User    : ${C_BOLD}$(env_get "$ENV_FILE" "SUPER_ADMIN_USERNAME")${C_RESET}"
+  printf '%b\n' "  Password: ${C_BOLD}${pw}${C_RESET}  ${C_YELLOW}(shown once — save it now)${C_RESET}"
+  printf '%b\n' "  Config  : ${ENV_FILE}"
+  echo ""
+  printf '%b\n' "  Later: ${C_BOLD}pluglms-deploy update${C_RESET}   |  status / logs / backup"
+  echo ""
+}
+
+usage() {
+  cat <<'USAGE_EOF'
+pluglms-deploy — install and update PlugLMS on a server (Docker Compose)
+
+Usage:
+  pluglms-deploy install [--yes]   Install PlugLMS (or: one line via curl | bash)
+  pluglms-deploy update            Update to the newest release
+  pluglms-deploy status            Show containers and health
+  pluglms-deploy logs              Follow app logs
+  pluglms-deploy backup            Dump the database to /opt/pluglms/backups
+  pluglms-deploy restart           Restart the app
+  pluglms-deploy remove            Remove PlugLMS and its data
+  pluglms-deploy self-update       Update this deploy script itself
+  pluglms-deploy menu              Interactive menu
+  pluglms-deploy --version         Print the deploy script version
+
+One-line install:
+  curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh -o pluglms-deploy.sh && bash pluglms-deploy.sh install
+
+Docs: docs/DEPLOY.md in the repository.
+USAGE_EOF
+}
+
+menu() {
+  init_prompt_io
+  while true; do
+    echo ""
+    printf '%b\n' "${C_BOLD}PlugLMS deploy v${SCRIPT_VERSION}${C_RESET}"
+    echo " 1) Install PlugLMS"
+    echo " 2) Update PlugLMS"
+    echo " 3) Status"
+    echo " 4) Logs (Ctrl+C to stop)"
+    echo " 5) Backup database"
+    echo " 6) Restart"
+    echo " 7) Update this deploy script"
+    echo " 8) Exit"
+    local choice=""
+    printf '%b' "${C_CYAN}Choose [1-8]: ${C_RESET}" >&"$PROMPT_FD"
+    IFS= read -r choice <&"$PROMPT_FD" || exit 0
+    case "$choice" in
+      1) cmd_install ;;
+      2) cmd_update ;;
+      3) cmd_status ;;
+      4) cmd_logs ;;
+      5) cmd_backup ;;
+      6) cmd_restart ;;
+      7) cmd_self_update ;;
+      8) exit 0 ;;
+      *) : ;;
+    esac
+  done
+}
+
+# ============================================================
+# Main
+# ============================================================
+
+main() {
+  NONINTERACTIVE=0
+  local action="${1:-}"
+  case "$action" in
+    --version|-V)
+      printf 'pluglms-deploy %s\n' "$SCRIPT_VERSION"
+      ;;
+    -h|--help|help)
+      usage
+      ;;
+    install)
+      shift
+      cmd_install "${1:-}"
+      ;;
+    update)
+      cmd_update
+      ;;
+    status)
+      cmd_status
+      ;;
+    logs)
+      cmd_logs
+      ;;
+    backup)
+      cmd_backup
+      ;;
+    restart)
+      cmd_restart
+      ;;
+    remove)
+      cmd_remove
+      ;;
+    self-update)
+      cmd_self_update
+      ;;
+    menu)
+      menu
+      ;;
+    "")
+      if [ -t 0 ]; then
+        menu
+      else
+        usage >&2
+        err "No action given. Pipe the script through bash and pass a command, for example: ... | bash -s -- install"
+        exit 1
+      fi
+      ;;
+    *)
+      err "Unknown action: ${action}"
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+# Library mode: tests source this file without running main.
+if [ "${PLUGLMS_DEPLOY_LIB_ONLY:-0}" != "1" ]; then
+  main "$@"
+fi
