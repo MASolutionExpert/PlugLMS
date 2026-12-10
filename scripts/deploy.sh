@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.2.1
+# pluglms-deploy-version: 2.2.2
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.2.1"
+SCRIPT_VERSION="2.2.2"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -429,7 +429,28 @@ wait_healthy() {
     i=$((i + 1))
   done
   warn "App did not answer /api/health after $((tries * 3)) seconds. Check: pluglms-deploy logs"
+  dump_diagnostics
   return 1
+}
+
+# After a failed health wait, collect the container state and the recent app
+# and migrate logs: the full masked output goes to the deploy log and the
+# clearest error lines are printed, so the cause is visible at once.
+dump_diagnostics() {
+  info "Collecting diagnostics ..."
+  local state out reason
+  state="$(compose ps -a 2>&1 || true)"
+  log_line "Container state after the failed health wait:"
+  printf '%s\n' "$(mask_text "$state")" >> "$LOG_FILE" 2>/dev/null || true
+  out="$(compose logs --tail=60 app migrate 2>&1 || true)"
+  log_line "Recent app and migrate logs:"
+  printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
+  reason="$(printf '%s\n' "$out" | grep -iE 'error|fatal|econnrefused|eaddrinuse|invalid|denied|failed|cannot' | tail -n 1)"
+  if [ -n "$reason" ]; then
+    err "The app log says: $(mask_text "$reason")"
+  else
+    err "No clear error in the app logs. Read them with: pluglms-deploy logs"
+  fi
 }
 
 # ============================================================
@@ -868,8 +889,10 @@ cmd_remove() {
 
 install_global_command() {
   # Refresh the on-disk copy when it differs ("$0" -ef is the same-file test),
-  # so a re-run of the one-liner always replaces the old script.
-  if [ ! -f "$SELF_PATH" ] || ! [ "$0" -ef "$SELF_PATH" ]; then
+  # so a re-run of the one-liner always replaces the old script. When the
+  # script is piped (curl | bash), "$0" is "bash" and not a file: skip the
+  # copy instead of failing (the global command still points at the copy).
+  if [ -f "$0" ] && { [ ! -f "$SELF_PATH" ] || ! [ "$0" -ef "$SELF_PATH" ]; }; then
     as_root cp "$0" "$SELF_PATH" || return 0
   fi
   as_root chmod +x "$SELF_PATH" 2>/dev/null || true
