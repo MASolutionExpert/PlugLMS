@@ -42,7 +42,8 @@ components/              client UI panels (users, courses, settings, shell)
 lib/                     shared server code (prisma, jwt, auth-guard, settings, sms, plugnmeet,
                          validation, crypto, audit, join flow, phone import)
 prisma/                  schema, migrations, idempotent seed
-scripts/                 rotate-super-admin-password.js + the host installer (scripts/install.sh)
+scripts/                 rotate-super-admin-password.js + the one-file deploy script
+                         (scripts/deploy.sh, command pluglms-deploy)
 ```
 
 ## Roles and permissions
@@ -55,23 +56,28 @@ sees only their own courses.
 - Settings secrets (Kavenegar API key, PlugNmeet key/secret) are stored AES-256-GCM encrypted and are
   never returned by the API — only a "configured" flag.
 
-## Server installation
+## Server installation and updates
 
-The server installer is `scripts/install.sh` (menu command `pluglms-deploy`). One line installs
-everything on a fresh Debian 12 / Ubuntu 22.04 / 24.04 server — packages, Node 22, PostgreSQL,
-nginx, TLS, secrets, migrations and a systemd service:
+The server deploys with **Docker Compose from the per-release GHCR images** — one script,
+`scripts/deploy.sh` (command `pluglms-deploy`), no build and no clone on the server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh -o pluglms-deploy.sh && bash pluglms-deploy.sh install
 ```
 
-The same script, once installed, is available everywhere as `pluglms-deploy` with a menu:
-Install, Update, Restart, Edit settings, Database tools, Remove, Update this menu, Mirrors, Logs.
+The install sets up Docker if needed, writes `/opt/pluglms` (compose + `.env` with generated
+secrets), pulls the newest release image, encrypts the generated super-admin password (only the
+ciphertext is stored), starts db + migrate/seed + app, waits for `/api/health`, optionally sets up
+nginx + TLS for a domain, and prints the password **once**.
 
-- Full documentation (menu map, file locations, update/rollback, restore): [`docs/INSTALL.md`](docs/INSTALL.md)
-- How the installer decisions map to the project: [`docs/installer-profile.md`](docs/installer-profile.md)
-- Docker images (`ghcr.io/masolutionexpert/pluglms`, `...-tools`) are still built per release for
-  container-based deployments; the host installer does not use them.
+Every later release ships as an update command (backup → newest tag → pull → recreate → health check):
+
+```bash
+sudo pluglms-deploy update
+```
+
+Other commands: `status`, `logs`, `backup`, `restart`, `remove`, `self-update`, `menu`, `--version`.
+- Full documentation (files, env vars, smoke tests, rollback): [`docs/DEPLOY.md`](docs/DEPLOY.md)
 
 ## Local development
 

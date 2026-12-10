@@ -126,21 +126,16 @@ jobs:
             .finally(() => prisma.$disconnect());
           '
 
-  # Quality gates of the host installer: static analysis (shellcheck) and unit
+  # Quality gates of the deploy script: static analysis (shellcheck) and unit
   # tests for its pure functions (bats).
-  installer-quality:
-    name: Installer quality (shellcheck + bats)
+  deploy-quality:
+    name: Deploy script quality (shellcheck + bats)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install shellcheck and bats
         run: sudo apt-get update && sudo apt-get install -y shellcheck bats
       - name: shellcheck
-        run: |
-          shellcheck -x scripts/install.sh scripts/lib/*.sh
-          for f in scripts/hooks/*.sh; do
-            [ -e "$f" ] || continue
-            shellcheck "$f"
-          done
+        run: shellcheck -x scripts/deploy.sh
       - name: bats (pure-function unit tests)
-        run: bats tests/bats
+        run: bats tests/deploy.bats

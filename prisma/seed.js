@@ -127,7 +127,7 @@ async function createSuperAdmin() {
     // log in, so the seed fails instead of writing a broken row.
     throw new Error(
       'No super-admin password is configured. Set SUPER_ADMIN_PASSWORD_ENCRYPTED in .env ' +
-        '(scripts/install.sh writes it) and run the seed again.',
+        '(scripts/deploy.sh writes it) and run the seed again.',
     );
   }
 

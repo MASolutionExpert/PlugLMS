@@ -32,7 +32,6 @@ GHCR_OWNER="masolutionexpert"
 APP_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms"
 TOOLS_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms-tools"
 DB_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms-postgres:16-alpine"
-
 REPO_SLUG="MASolutionExpert/PlugLMS"
 RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/scripts/deploy.sh"
 
@@ -273,13 +272,16 @@ services:
       retries: 10
 
   migrate:
-    image: ${APP_IMAGE}:${IMAGE_TAG}
+    image: ${TOOLS_IMAGE}
     depends_on:
       db:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
-    command: ["npx", "prisma", "migrate", "deploy"]
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY}
+      SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME}
+      SUPER_ADMIN_PASSWORD_ENCRYPTED: ${SUPER_ADMIN_PASSWORD_ENCRYPTED}
+      SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE}
     restart: "no"
 
   app:
@@ -303,7 +305,7 @@ services:
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY}
       OTP_PEPPER: ${OTP_PEPPER}
       SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME}
-      SUPER_ADMIN_ENCRYPTED_PASSWORD: ${SUPER_ADMIN_ENCRYPTED_PASSWORD}
+      SUPER_ADMIN_PASSWORD_ENCRYPTED: ${SUPER_ADMIN_PASSWORD_ENCRYPTED}
       SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE}
       SMS_PROVIDER: ${SMS_PROVIDER}
       KAVENEGAR_API_KEY: ${KAVENEGAR_API_KEY}
@@ -331,6 +333,7 @@ write_env_file() {
 
 IMAGE_TAG=latest
 DB_IMAGE=${DB_IMAGE}
+TOOLS_IMAGE=${TOOLS_IMAGE}
 
 POSTGRES_USER=pluglms
 POSTGRES_DB=pluglms
@@ -346,7 +349,7 @@ SETTINGS_ENCRYPTION_KEY=$(gen_secret 32)
 OTP_PEPPER=$(gen_secret 24)
 
 SUPER_ADMIN_USERNAME=${DEFAULT_USER}
-SUPER_ADMIN_ENCRYPTED_PASSWORD=
+SUPER_ADMIN_PASSWORD_ENCRYPTED=
 SUPER_ADMIN_PHONE=
 
 SMS_PROVIDER=console
@@ -355,28 +358,29 @@ KAVENEGAR_SENDER=
 KAVENEGAR_OTP_TEMPLATE=
 ALLOW_CONSOLE_SMS=true
 
-JOIN_LINK_TTL_HOURS=48
+JOIN_LINK_TTL_HOURS=72
 ENV_EOF
     chmod 600 "$target"
   else
     # Fill in any missing keys on upgrade (existing values are preserved).
     local key
-    for key in IMAGE_TAG DB_IMAGE POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD \
+    for key in IMAGE_TAG DB_IMAGE TOOLS_IMAGE POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD \
                APP_BIND APP_PORT APP_ORIGIN \
                JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER \
-               SUPER_ADMIN_USERNAME SUPER_ADMIN_ENCRYPTED_PASSWORD SUPER_ADMIN_PHONE \
+               SUPER_ADMIN_USERNAME SUPER_ADMIN_PASSWORD_ENCRYPTED SUPER_ADMIN_PHONE \
                SMS_PROVIDER KAVENEGAR_API_KEY KAVENEGAR_SENDER KAVENEGAR_OTP_TEMPLATE \
                ALLOW_CONSOLE_SMS JOIN_LINK_TTL_HOURS; do
       if [ -z "$(env_get "$target" "$key")" ]; then
         case "$key" in
           DB_IMAGE) env_set "$target" "$key" "$DB_IMAGE" ;;
+          TOOLS_IMAGE) env_set "$target" "$key" "$TOOLS_IMAGE" ;;
           POSTGRES_PASSWORD|JWT_ACCESS_SECRET|JWT_REFRESH_SECRET) env_set "$target" "$key" "$(gen_secret 32)" ;;
           SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
           OTP_PEPPER) env_set "$target" "$key" "$(gen_secret 24)" ;;
           SUPER_ADMIN_USERNAME) env_set "$target" "$key" "$DEFAULT_USER" ;;
           SMS_PROVIDER) env_set "$target" "$key" "console" ;;
           ALLOW_CONSOLE_SMS) env_set "$target" "$key" "true" ;;
-          JOIN_LINK_TTL_HOURS) env_set "$target" "$key" "48" ;;
+          JOIN_LINK_TTL_HOURS) env_set "$target" "$key" "72" ;;
           APP_PORT) env_set "$target" "$key" "$DEFAULT_PORT" ;;
         esac
       fi
@@ -447,7 +451,7 @@ encrypt_super_admin_password() {
     printf '%s\n' "$(mask_text "$out")" >> "$LOG_FILE" 2>/dev/null || true
     fail "Password encryption produced no payload. The install stopped so no plain password is stored."
   fi
-  env_set "$ENV_FILE" "SUPER_ADMIN_ENCRYPTED_PASSWORD" "$enc"
+  env_set "$ENV_FILE" "SUPER_ADMIN_PASSWORD_ENCRYPTED" "$enc"
   register_secret "$enc"
   info "Password encrypted and saved."
 }

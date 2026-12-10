@@ -16,8 +16,8 @@
 #  The host-side URL (DATABASE_URL) points to 127.0.0.1 and is used by the
 #  tools that run outside Docker.
 #
-#  The server deployment is installed by scripts/install.sh (systemd + nginx,
-#  no Docker); this compose file is the development stack.
+#  The server deployment is installed by scripts/deploy.sh (Docker Compose
+#  from the per-release GHCR images); this compose file is the development stack.
 # ─────────────────────────────────────────────────────────────────────────────
 
 name: pluglms
