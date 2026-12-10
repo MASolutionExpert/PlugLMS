@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.0.0
+# pluglms-deploy-version: 2.1.0
 #
 # PlugLMS one-command installer and updater (server side).
 #
-# Install:  curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh -o pluglms-deploy.sh && bash pluglms-deploy.sh install
-# Update:   sudo bash /opt/pluglms/deploy.sh update   (or: sudo pluglms-deploy update)
+# Install:  curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh | bash -s -- install
+# Update:   sudo pluglms-deploy update   (or: sudo bash /opt/pluglms/deploy.sh update)
+#
+# Works with or without a terminal: over plain SSH, in hosting panels, in CI.
 #
 # The script deploys PlugLMS with Docker Compose using prebuilt images from
 # GHCR (per release tag). It never builds on the server and never clones the
@@ -16,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.0.0"
+SCRIPT_VERSION="2.1.0"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -126,59 +128,72 @@ as_root() {
 }
 
 # ============================================================
-# Prompt helpers (read from the terminal, safe under curl | bash)
+# Input layer: flags > env vars > existing .env > TTY prompt > defaults.
+# Prompts read /dev/tty only (never stdin), so `curl | bash -s -- install`
+# is safe. Without a terminal the script never asks and never fails on
+# input: it uses the resolved values and prints them.
 # ============================================================
 
-PROMPT_FD=3
+PROMPT_FD=0
+CAN_PROMPT=0
 
 init_prompt_io() {
   if { exec 3>/dev/tty; } 2>/dev/null; then
     PROMPT_FD=3
+    CAN_PROMPT=1
   else
-    PROMPT_FD=0
+    CAN_PROMPT=0
   fi
 }
 
 prompt_text() {
   # prompt_text <var> <question> [default] [secret]
   local __var="$1" __q="$2" __def="${3:-}" __secret="${4:-}" __ans=""
-  if [ "$NONINTERACTIVE" -eq 1 ]; then
-    printf -v "$__var" '%s' "$__def"
-    return 0
-  fi
+  printf -v "$__var" '%s' "$__def"
+  [ "$NONINTERACTIVE" -eq 1 ] && return 0
+  [ "$CAN_PROMPT" -eq 1 ] || return 0
   if [ "$__secret" = "secret" ]; then
     printf '%b' "${C_CYAN}${__q}${C_RESET}" >&"$PROMPT_FD"
-    IFS= read -rs __ans <&"$PROMPT_FD" || fail "Cannot read input (no terminal). Re-run with 'install --yes' for non-interactive mode."
-    printf '\n' >&"$PROMPT_FD"
+    if IFS= read -rs __ans <&"$PROMPT_FD"; then
+      printf '\n' >&"$PROMPT_FD"
+      [ -n "$__ans" ] && printf -v "$__var" '%s' "$__ans"
+    fi
   else
     if [ -n "$__def" ]; then
       printf '%b' "${C_CYAN}${__q} [${__def}]: ${C_RESET}" >&"$PROMPT_FD"
     else
       printf '%b' "${C_CYAN}${__q}: ${C_RESET}" >&"$PROMPT_FD"
     fi
-    IFS= read -r __ans <&"$PROMPT_FD" || fail "Cannot read input (no terminal). Re-run with 'install --yes' for non-interactive mode."
+    if IFS= read -r __ans <&"$PROMPT_FD"; then
+      [ -n "$__ans" ] && printf -v "$__var" '%s' "$__ans"
+    fi
   fi
-  if [ -z "$__ans" ]; then
-    printf -v "$__var" '%s' "$__def"
-  else
-    printf -v "$__var" '%s' "$__ans"
-  fi
+  return 0
 }
 
 prompt_yes_no() {
   # prompt_yes_no <var> <question> <default: y|n>
   local __var="$1" __q="$2" __def="$3" __ans=""
-  if [ "$NONINTERACTIVE" -eq 1 ]; then
-    if [ "$__def" = "y" ]; then printf -v "$__var" '%s' "y"; else printf -v "$__var" '%s' "n"; fi
-    return 0
-  fi
+  if [ "$__def" = "y" ]; then printf -v "$__var" '%s' "y"; else printf -v "$__var" '%s' "n"; fi
+  [ "$NONINTERACTIVE" -eq 1 ] && return 0
+  [ "$CAN_PROMPT" -eq 1 ] || return 0
   printf '%b' "${C_CYAN}${__q} [y/n, default ${__def}]: ${C_RESET}" >&"$PROMPT_FD"
-  IFS= read -r __ans <&"$PROMPT_FD" || fail "Cannot read input (no terminal)."
-  case "$__ans" in
-    y|Y|yes|YES) printf -v "$__var" '%s' "y" ;;
-    n|N|no|NO)   printf -v "$__var" '%s' "n" ;;
-    *)           printf -v "$__var" '%s' "$__def" ;;
-  esac
+  if IFS= read -r __ans <&"$PROMPT_FD"; then
+    case "$__ans" in
+      y|Y|yes|YES) printf -v "$__var" '%s' "y" ;;
+      n|N|no|NO)   printf -v "$__var" '%s' "n" ;;
+    esac
+  fi
+  return 0
+}
+
+# First non-empty value among the arguments.
+pick_value() {
+  local v
+  for v in "$@"; do
+    [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+  done
+  return 0
 }
 
 # ============================================================
@@ -457,38 +472,109 @@ encrypt_super_admin_password() {
   info "Password encrypted and saved."
 }
 
+install_usage() {
+  cat <<'IUSAGE_EOF'
+Usage: pluglms-deploy install [options]
+
+Options:
+  --yes               No questions; use flags, env vars, existing config, defaults
+  --port N            HTTP port                    (env PLUGLMS_PORT, default 8080)
+  --domain NAME       Public domain; empty = none  (env PLUGLMS_DOMAIN)
+  --https/--no-https  Force TLS for the domain     (env PLUGLMS_HTTPS=y|n, default y)
+  --cert-email ADDR   Let's Encrypt email          (env PLUGLMS_CERT_EMAIL)
+  --admin-user NAME   Super-admin username         (env PLUGLMS_ADMIN_USER, default superadmin)
+  --admin-phone NUM   Super-admin phone            (env PLUGLMS_ADMIN_PHONE)
+  -h, --help          Show this help
+
+Without a terminal the install never asks: it uses the flags, environment
+variables, the existing /opt/pluglms/.env and then the defaults, and prints
+the chosen configuration.
+IUSAGE_EOF
+}
+
 cmd_install() {
   NONINTERACTIVE="${NONINTERACTIVE:-0}"
-  local want_yes="${1:-}"
-  [ "$want_yes" = "--yes" ] && NONINTERACTIVE=1
+  FLAG_PORT="" FLAG_DOMAIN="" FLAG_HTTPS="" FLAG_ADMIN_USER="" FLAG_ADMIN_PHONE="" FLAG_CERT_EMAIL=""
+
+  local arg
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes|-y)         NONINTERACTIVE=1 ;;
+      -h|--help)        install_usage; return 0 ;;
+      --port)           FLAG_PORT="${2:-}"; shift ;;
+      --port=*)         FLAG_PORT="${1#*=}" ;;
+      --domain)         FLAG_DOMAIN="${2:-}"; shift ;;
+      --domain=*)       FLAG_DOMAIN="${1#*=}" ;;
+      --https)          FLAG_HTTPS="y" ;;
+      --no-https)       FLAG_HTTPS="n" ;;
+      --cert-email)     FLAG_CERT_EMAIL="${2:-}"; shift ;;
+      --cert-email=*)   FLAG_CERT_EMAIL="${1#*=}" ;;
+      --admin-user)     FLAG_ADMIN_USER="${2:-}"; shift ;;
+      --admin-user=*)   FLAG_ADMIN_USER="${1#*=}" ;;
+      --admin-phone)    FLAG_ADMIN_PHONE="${2:-}"; shift ;;
+      --admin-phone=*)  FLAG_ADMIN_PHONE="${1#*=}" ;;
+      *)                err "Unknown option: $1"; install_usage >&2; return 1 ;;
+    esac
+    shift
+  done
 
   preflight_root
-  init_prompt_io
   mkdir -p "$INSTALL_DIR" "$LOG_DIR"
   log_line "install start (v${SCRIPT_VERSION})"
+  init_prompt_io
 
-  local port="${DEFAULT_PORT}" domain="" https="n" admin_user="${DEFAULT_USER}" admin_phone="" cert_email=""
-  local origin app_bind=""
-  local admin_pw
-  admin_pw="$(gen_secret 12)"
+  # Configuration order: flag > env var > existing .env > default.
+  local port domain https admin_user admin_phone cert_email
+  port="$(pick_value "$FLAG_PORT" "${PLUGLMS_PORT:-}" "$(env_get "$ENV_FILE" "APP_PORT")" "$DEFAULT_PORT")"
+  domain="$(pick_value "$FLAG_DOMAIN" "${PLUGLMS_DOMAIN:-}" "$(env_get "$ENV_FILE" "APP_DOMAIN")" "")"
+  admin_user="$(pick_value "$FLAG_ADMIN_USER" "${PLUGLMS_ADMIN_USER:-}" "$(env_get "$ENV_FILE" "SUPER_ADMIN_USERNAME")" "$DEFAULT_USER")"
+  admin_phone="$(pick_value "$FLAG_ADMIN_PHONE" "${PLUGLMS_ADMIN_PHONE:-}" "$(env_get "$ENV_FILE" "SUPER_ADMIN_PHONE")" "")"
+  cert_email="$(pick_value "$FLAG_CERT_EMAIL" "${PLUGLMS_CERT_EMAIL:-}" "")"
+  https="${FLAG_HTTPS:-${PLUGLMS_HTTPS:-$(env_get "$ENV_FILE" "APP_TLS")}}"
+  if [ -z "$https" ]; then
+    if [ -n "$domain" ]; then https="y"; else https="n"; fi
+  fi
+  if [ -z "$domain" ] && [ "$https" = "y" ]; then
+    warn "HTTPS needs a domain. Turning HTTPS off."
+    https="n"
+  fi
 
   if [ "$NONINTERACTIVE" -eq 1 ]; then
-    info "Non-interactive install with default values."
-  else
+    info "Non-interactive install."
+  elif [ "$CAN_PROMPT" -eq 1 ]; then
     echo ""
-    dim "PlugLMS installer v${SCRIPT_VERSION} — press Enter to accept the default."
+    dim "PlugLMS installer v${SCRIPT_VERSION} — press Enter to accept the value in [brackets]."
     echo ""
-    prompt_text port "HTTP port for the app" "$DEFAULT_PORT"
-    prompt_text domain "Public domain (empty = skip, use http://SERVER_IP:port)"
+    prompt_text port "HTTP port for the app" "$port"
+    prompt_text domain "Public domain (empty = none, uses http://SERVER_IP:port)" "$domain"
     if [ -n "$domain" ]; then
-      prompt_yes_no https "Set up HTTPS with certbot for ${domain}?" "y"
+      prompt_yes_no https "Set up HTTPS with certbot for ${domain}?" "$https"
       if [ "$https" = "y" ]; then
-        prompt_text cert_email "Email for Let's Encrypt (empty = register without email)"
+        prompt_text cert_email "Email for Let's Encrypt (empty = register without email)" "$cert_email"
+      else
+        cert_email=""
       fi
+    else
+      https="n"
+      cert_email=""
     fi
-    prompt_text admin_user "Super-admin username" "$DEFAULT_USER"
-    prompt_text admin_phone "Super-admin phone (optional, for SMS login)"
+    prompt_text admin_user "Super-admin username" "$admin_user"
+    prompt_text admin_phone "Super-admin phone (optional, for SMS login)" "$admin_phone"
     echo ""
+  else
+    info "No terminal detected. Continuing without questions."
+    dim "Change values with flags (--port/--domain/...) or env vars (PLUGLMS_PORT, ...). See: install --help"
+  fi
+
+  info "Configuration: port=${port} domain=${domain:-none} https=${https} admin=${admin_user}"
+
+  local origin app_bind=""
+  local admin_pw has_pw
+  has_pw="$(env_get "$ENV_FILE" "SUPER_ADMIN_PASSWORD_ENCRYPTED")"
+  if [ -n "$has_pw" ]; then
+    admin_pw=""   # A password is already set; keep it so installs are repeatable.
+  else
+    admin_pw="$(gen_secret 12)"
   fi
 
   # Derived values
@@ -515,6 +601,8 @@ cmd_install() {
   env_set "$ENV_FILE" "APP_PORT" "$port"
   env_set "$ENV_FILE" "APP_ORIGIN" "$origin"
   env_set "$ENV_FILE" "APP_BIND" "$app_bind"
+  env_set "$ENV_FILE" "APP_DOMAIN" "$domain"
+  env_set "$ENV_FILE" "APP_TLS" "$https"
   env_set "$ENV_FILE" "SUPER_ADMIN_USERNAME" "$admin_user"
   env_set "$ENV_FILE" "SUPER_ADMIN_PHONE" "$admin_phone"
 
@@ -530,7 +618,11 @@ cmd_install() {
   info "Pulling images (this can take a few minutes) ..."
   run_silent "docker compose pull" compose pull db tools app
 
-  encrypt_super_admin_password "$admin_pw"
+  if [ -n "$admin_pw" ]; then
+    encrypt_super_admin_password "$admin_pw"
+  else
+    info "Existing super-admin password kept."
+  fi
 
   info "Starting PlugLMS ..."
   run_silent "docker compose up -d" compose up -d
@@ -697,6 +789,13 @@ cmd_backup() {
 }
 
 cmd_remove() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --yes|-y) NONINTERACTIVE=1 ;;
+      *)        err "Unknown option: $arg (use: pluglms-deploy remove --yes)"; return 1 ;;
+    esac
+  done
   preflight_root
   [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here."
   local answer="n"
@@ -704,7 +803,11 @@ cmd_remove() {
     answer="y"
   else
     init_prompt_io
-    prompt_yes_no answer "This DELETES all PlugLMS data (database volume included). Continue?" "n"
+    if [ "$CAN_PROMPT" -eq 1 ]; then
+      prompt_yes_no answer "This DELETES all PlugLMS data (database volume included). Continue?" "n"
+    else
+      fail "Removal deletes all data, so confirm it in a terminal or run: pluglms-deploy remove --yes"
+    fi
   fi
   [ "$answer" = "y" ] || { info "Aborted. Nothing was removed."; return 0; }
   info "Stopping and removing containers and data ..."
@@ -767,7 +870,11 @@ print_success_frame() {
   printf '%b\n' "${C_GREEN}${C_BOLD}+------------------------------------------------------+${C_RESET}"
   printf '%b\n' "  Address : ${C_BOLD}${origin}${C_RESET}"
   printf '%b\n' "  User    : ${C_BOLD}$(env_get "$ENV_FILE" "SUPER_ADMIN_USERNAME")${C_RESET}"
-  printf '%b\n' "  Password: ${C_BOLD}${pw}${C_RESET}  ${C_YELLOW}(shown once — save it now)${C_RESET}"
+  if [ -n "$pw" ]; then
+    printf '%b\n' "  Password: ${C_BOLD}${pw}${C_RESET}  ${C_YELLOW}(shown once — save it now)${C_RESET}"
+  else
+    printf '%b\n' "  Password: ${C_BOLD}(unchanged — kept from the previous install)${C_RESET}"
+  fi
   printf '%b\n' "  Config  : ${ENV_FILE}"
   echo ""
   printf '%b\n' "  Later: ${C_BOLD}pluglms-deploy update${C_RESET}   |  status / logs / backup"
@@ -779,7 +886,8 @@ usage() {
 pluglms-deploy — install and update PlugLMS on a server (Docker Compose)
 
 Usage:
-  pluglms-deploy install [--yes]   Install PlugLMS (or: one line via curl | bash)
+  pluglms-deploy install [options]   Install PlugLMS; works with or without a terminal
+                                     (options: pluglms-deploy install --help)
   pluglms-deploy update            Update to the newest release
   pluglms-deploy status            Show containers and health
   pluglms-deploy logs              Follow app logs
@@ -790,8 +898,9 @@ Usage:
   pluglms-deploy menu              Interactive menu
   pluglms-deploy --version         Print the deploy script version
 
-One-line install:
-  curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh -o pluglms-deploy.sh && bash pluglms-deploy.sh install
+One-line install (works over plain SSH, in panels and in CI):
+  curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh | bash -s -- install
+  curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh | bash -s -- install --yes
 
 Docs: docs/DEPLOY.md in the repository.
 USAGE_EOF
@@ -799,6 +908,10 @@ USAGE_EOF
 
 menu() {
   init_prompt_io
+  if [ "$CAN_PROMPT" -ne 1 ]; then
+    err "The menu needs a terminal. Use a command instead, for example: pluglms-deploy install"
+    return 1
+  fi
   while true; do
     echo ""
     printf '%b\n' "${C_BOLD}PlugLMS deploy v${SCRIPT_VERSION}${C_RESET}"
@@ -843,7 +956,7 @@ main() {
       ;;
     install)
       shift
-      cmd_install "${1:-}"
+      cmd_install "$@"
       ;;
     update)
       cmd_update
@@ -861,7 +974,8 @@ main() {
       cmd_restart
       ;;
     remove)
-      cmd_remove
+      shift
+      cmd_remove "$@"
       ;;
     self-update)
       cmd_self_update
@@ -870,7 +984,8 @@ main() {
       menu
       ;;
     "")
-      if [ -t 0 ]; then
+      init_prompt_io
+      if [ "$CAN_PROMPT" -eq 1 ]; then
         menu
       else
         usage >&2

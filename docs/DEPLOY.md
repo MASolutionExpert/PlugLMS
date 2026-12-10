@@ -8,14 +8,18 @@ the server never builds the app and never clones the repository.
 ## One-line install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh -o pluglms-deploy.sh && bash pluglms-deploy.sh install
+curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh | bash -s -- install
 ```
 
 The script:
 
 1. Checks root rights and installs Docker if it is missing (get.docker.com).
 2. Asks a few questions (port, optional domain, optional HTTPS, super-admin name/phone);
-   `install --yes` skips every question and uses the defaults.
+   `install --yes` skips every question. Without a terminal (panels, CI, closed stdin) the
+   install never asks and never fails on input: it uses flags, then environment variables
+   (`PLUGLMS_PORT`, `PLUGLMS_DOMAIN`, `PLUGLMS_HTTPS`, `PLUGLMS_ADMIN_USER`, `PLUGLMS_ADMIN_PHONE`,
+   `PLUGLMS_CERT_EMAIL`), then the existing `/opt/pluglms/.env`, then the defaults, and prints the chosen
+   configuration. Prompts read `/dev/tty`, so piping through `curl | bash` stays safe.
 3. Writes `/opt/pluglms/docker-compose.yml` (stack: db + one-shot migrate/seed + app) and
    `/opt/pluglms/.env` (mode 0600) with generated secrets.
 4. Pulls the images for the newest release tag from
@@ -45,7 +49,7 @@ Running it again when the server is already current does nothing.
 
 | Command | Action |
 | ------- | ------ |
-| `install [--yes]` | Full install (interactive; `--yes` = defaults, no prompts) |
+| `install [options]` | Full install; interactive only when a terminal exists. Options: `--yes`, `--port`, `--domain`, `--https`/`--no-https`, `--cert-email`, `--admin-user`, `--admin-phone` (see `install --help`) |
 | `update` | Backup → newest release tag → pull → recreate → health check |
 | `status` | Container list + health check |
 | `logs` | Follow the app container logs |

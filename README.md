@@ -62,7 +62,7 @@ The server deploys with **Docker Compose from the per-release GHCR images** — 
 `scripts/deploy.sh` (command `pluglms-deploy`), no build and no clone on the server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh -o pluglms-deploy.sh && bash pluglms-deploy.sh install
+curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh | bash -s -- install
 ```
 
 The install sets up Docker if needed, writes `/opt/pluglms` (compose + `.env` with generated

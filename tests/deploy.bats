@@ -121,6 +121,60 @@ lib() {
   [ "$out" = "v0.2.0-alpha.31" ]
 }
 
+@test "pick_value returns the first non-empty value" {
+  out="$(lib 'pick_value "" env file default')"
+  [ "$out" = "env" ]
+  out="$(lib 'pick_value "" "" "" fallback')"
+  [ "$out" = "fallback" ]
+  out="$(lib 'pick_value "" "" "" ""')"
+  [ -z "$out" ]
+}
+
+@test "prompt_text with no terminal keeps the default and exits 0" {
+  run lib 'init_prompt_io; prompt_text out "Question" mydefault; printf "%s" "$out"'
+  [ "$status" -eq 0 ]
+  [ "$output" = "mydefault" ]
+}
+
+@test "prompt_text never reads stdin even when stdin is data" {
+  out="$(printf 'not-for-the-script\n' | PLUGLMS_DEPLOY_LIB_ONLY=1 bash -c "source '${SCRIPT_PATH}'; init_prompt_io; prompt_text out 'Q' def; printf '%s' \"\$out\"")"
+  [ "$out" = "def" ]
+}
+
+@test "prompt_yes_no with no terminal keeps the default and exits 0" {
+  run lib 'init_prompt_io; prompt_yes_no out "Proceed?" n; printf "%s" "$out"'
+  [ "$status" -eq 0 ]
+  [ "$output" = "n" ]
+  run lib 'init_prompt_io; prompt_yes_no out "Proceed?" y; printf "%s" "$out"'
+  [ "$status" -eq 0 ]
+  [ "$output" = "y" ]
+}
+
+@test "prompt_text survives a failed read (closed prompt fd)" {
+  run lib 'CAN_PROMPT=1; PROMPT_FD=3; exec 3</dev/null; prompt_text out "Q" def; printf "%s" "$out"'
+  [ "$status" -eq 0 ]
+  [ "$output" = "def" ]
+}
+
+@test "install --help works when piped through bash" {
+  run bash -c "cat '${SCRIPT_PATH}' | bash -s -- install --help < /dev/null"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"pluglms-deploy install"* ]]
+  [[ "$output" != *"Bad file descriptor"* ]]
+}
+
+@test "install without a terminal never fails on input" {
+  run bash -c "'${SCRIPT_PATH}' install --help < /dev/null 2>&1"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Cannot read input"* ]]
+}
+
+@test "install rejects unknown options before touching the system" {
+  run bash -c "echo | bash '${SCRIPT_PATH}' install --bogus < /dev/null"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown option"* ]]
+}
+
 @test "no action without a TTY prints usage and fails" {
   run bash -c "'${SCRIPT_PATH}' < /dev/null"
   [ "$status" -eq 1 ]
