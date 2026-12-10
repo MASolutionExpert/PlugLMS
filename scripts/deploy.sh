@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.2.2
+# pluglms-deploy-version: 2.2.3
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.2.2"
+SCRIPT_VERSION="2.2.3"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -380,21 +380,32 @@ JOIN_LINK_TTL_HOURS=72
 ENV_EOF
     chmod 600 "$target"
   else
-    # Fill in any missing keys on upgrade (existing values are preserved).
-    local key
+    # Fill in missing keys on upgrade; rotate a secret that is still the
+    # sample placeholder from .env.example (the app refuses to start with
+    # it) or too short for the app's rules. POSTGRES_PASSWORD is never
+    # rotated: the database volume was initialized with it.
+    local key val reset
     for key in IMAGE_TAG DB_IMAGE TOOLS_IMAGE APP_IMAGE POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD \
                APP_BIND APP_PORT APP_ORIGIN \
                JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER \
                SUPER_ADMIN_USERNAME SUPER_ADMIN_PASSWORD_ENCRYPTED SUPER_ADMIN_PHONE \
                SMS_PROVIDER KAVENEGAR_API_KEY KAVENEGAR_SENDER KAVENEGAR_OTP_TEMPLATE \
                ALLOW_CONSOLE_SMS JOIN_LINK_TTL_HOURS; do
-      if [ -z "$(env_get "$target" "$key")" ]; then
+      val="$(env_get "$target" "$key")"
+      reset=0
+      case "$val" in ""|CHANGE_ME*) reset=1 ;; esac
+      case "$key" in
+        POSTGRES_PASSWORD) reset=0; [ -z "$val" ] && reset=1 ;;
+        JWT_ACCESS_SECRET|JWT_REFRESH_SECRET) [ "${#val}" -lt 32 ] && reset=1 ;;
+        OTP_PEPPER) [ "${#val}" -lt 16 ] && reset=1 ;;
+        SETTINGS_ENCRYPTION_KEY) [ "${#val}" -ne 32 ] && [ "${#val}" -ne 64 ] && reset=1 ;;
+      esac
+      if [ "$reset" -eq 1 ]; then
         case "$key" in
           DB_IMAGE) env_set "$target" "$key" "$DB_IMAGE" ;;
           TOOLS_IMAGE) env_set "$target" "$key" "$TOOLS_IMAGE" ;;
           APP_IMAGE) env_set "$target" "$key" "$APP_IMAGE" ;;
-          POSTGRES_PASSWORD|JWT_ACCESS_SECRET|JWT_REFRESH_SECRET) env_set "$target" "$key" "$(gen_secret 32)" ;;
-          SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
+          POSTGRES_PASSWORD|JWT_ACCESS_SECRET|JWT_REFRESH_SECRET|SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
           OTP_PEPPER) env_set "$target" "$key" "$(gen_secret 24)" ;;
           SUPER_ADMIN_USERNAME) env_set "$target" "$key" "$DEFAULT_USER" ;;
           SMS_PROVIDER) env_set "$target" "$key" "console" ;;
@@ -890,10 +901,25 @@ cmd_remove() {
 install_global_command() {
   # Refresh the on-disk copy when it differs ("$0" -ef is the same-file test),
   # so a re-run of the one-liner always replaces the old script. When the
-  # script is piped (curl | bash), "$0" is "bash" and not a file: skip the
-  # copy instead of failing (the global command still points at the copy).
-  if [ -f "$0" ] && { [ ! -f "$SELF_PATH" ] || ! [ "$0" -ef "$SELF_PATH" ]; }; then
-    as_root cp "$0" "$SELF_PATH" || return 0
+  # script is piped (curl | bash), "$0" is "bash" and not a file: download a
+  # fresh copy from the repo, so ${SELF_PATH} really exists for the wrapper.
+  if [ -f "$0" ]; then
+    if [ ! -f "$SELF_PATH" ] || ! [ "$0" -ef "$SELF_PATH" ]; then
+      as_root cp "$0" "$SELF_PATH" || return 0
+    fi
+  elif [ ! -f "$SELF_PATH" ] || [ "$(read_script_version_header "$SELF_PATH" 2>/dev/null || true)" != "$SCRIPT_VERSION" ]; then
+    local tmp
+    tmp="$(mktemp)"
+    if curl -fsSL "$RAW_URL" -o "$tmp" 2>/dev/null && bash -n "$tmp" 2>/dev/null; then
+      mkdir -p "$INSTALL_DIR"
+      as_root cp "$tmp" "$SELF_PATH" || true
+    fi
+    rm -f "$tmp"
+  fi
+  if [ ! -f "$SELF_PATH" ]; then
+    warn "Could not place the script at ${SELF_PATH}; the global command was not installed."
+    warn "Save the script to a file and run: sudo bash <file> self-update"
+    return 0
   fi
   as_root chmod +x "$SELF_PATH" 2>/dev/null || true
   as_root bash -c "cat > ${GLOBAL_CMD} <<'CMD_EOF'
