@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.3.4
+# pluglms-deploy-version: 2.3.5
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.3.4"
+SCRIPT_VERSION="2.3.5"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -433,8 +433,8 @@ ENV_EOF
           POSTGRES_DB) env_set "$target" "$key" "pluglms" ;;
           TOOLS_IMAGE) env_set "$target" "$key" "$TOOLS_IMAGE" ;;
           APP_IMAGE) env_set "$target" "$key" "$APP_IMAGE" ;;
-          POSTGRES_PASSWORD) : ;;
-        JWT_ACCESS_SECRET|JWT_REFRESH_SECRET|SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
+                    POSTGRES_PASSWORD) : ;;
+          JWT_ACCESS_SECRET|JWT_REFRESH_SECRET|SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
           OTP_PEPPER) env_set "$target" "$key" "$(gen_secret 24)" ;;
           SUPER_ADMIN_USERNAME) env_set "$target" "$key" "$DEFAULT_USER" ;;
           SMS_PROVIDER) env_set "$target" "$key" "console" ;;
@@ -782,6 +782,15 @@ cmd_install() {
   log_line "install start (v${SCRIPT_VERSION})"
   init_prompt_io
 
+  # Containers from a previous install may still hold configuration that a
+  # full-disk crash truncated out of .env: recover it before any value is
+  # read or written (same recovery as update).
+  local install_db_keys install_app_keys
+  read -r -a install_db_keys <<< "$ENV_RESTORE_KEYS_DB"
+  read -r -a install_app_keys <<< "$ENV_RESTORE_KEYS_APP"
+  container_env_restore pluglms-db-1 "${install_db_keys[@]}"
+  container_env_restore pluglms-app-1 "${install_app_keys[@]}"
+
   # Configuration order: flag > env var > existing .env > default.
   local port domain https admin_user admin_phone cert_email admin_pw pw_generated=0
   port="$(pick_value "$FLAG_PORT" "${PLUGLMS_PORT:-}" "$(env_get "$ENV_FILE" "APP_PORT")" "$DEFAULT_PORT")"
@@ -893,6 +902,41 @@ cmd_install() {
 
   info "Pulling images (this can take a few minutes) ..."
   run_silent "docker compose pull" compose pull db migrate app
+
+  # An existing database volume was initialized with the POSTGRES_PASSWORD of
+  # its first install; the postgres image ignores POSTGRES_PASSWORD for a
+  # volume that already has data. If that password was lost and a new one had
+  # to be written, bring the database up alone first and set the database
+  # user's password to the value in .env, so migrations can authenticate.
+  local db_volume pw_fill=0
+  db_volume="$(as_root docker volume ls -q --filter name=pluglms_db-data 2>/dev/null || true)"
+  if [ -z "$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")" ]; then
+    env_set "$ENV_FILE" "POSTGRES_PASSWORD" "$(gen_secret 24)"
+    register_secret "$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")"
+    pw_fill=1
+    info "POSTGRES_PASSWORD was empty in ${ENV_FILE}; a new one was generated."
+  fi
+  if [ -n "$db_volume" ]; then
+    info "Existing database volume found; starting the database alone ..."
+    run_silent "docker compose up -d db" compose up -d db
+    local tries=1
+    until compose exec -T db pg_isready -U "$(env_get "$ENV_FILE" "POSTGRES_USER")" >/dev/null 2>&1; do
+      if [ "$tries" -ge 30 ]; then
+        err "The database did not become ready. Check: cd ${INSTALL_DIR} && sudo docker compose logs db"
+        return 1
+      fi
+      sleep 2
+      tries=$((tries + 1))
+    done
+    if [ "$pw_fill" -eq 1 ]; then
+      if db_sync_password; then
+        info "The database user password was aligned with ${ENV_FILE}."
+      else
+        err "Could not align the database password. Check: cd ${INSTALL_DIR} && sudo docker compose logs db"
+        return 1
+      fi
+    fi
+  fi
 
   if [ -n "$admin_pw" ]; then
     encrypt_super_admin_password "$admin_pw"
@@ -1214,6 +1258,21 @@ db_psql() {
   pg_user="$(env_get "$ENV_FILE" "POSTGRES_USER")"
   pg_db="$(env_get "$ENV_FILE" "POSTGRES_DB")"
   compose exec -T db psql -v ON_ERROR_STOP=1 -U "$pg_user" -d "$pg_db" "$@"
+}
+
+# Set the database user's password to the POSTGRES_PASSWORD in .env. The
+# connection goes over the trusted local socket inside the db container, so
+# no old password is needed; the value is piped on stdin and never appears on
+# a command line or in a log.
+db_sync_password() {
+  local pg_user pg_db pw
+  pg_user="$(env_get "$ENV_FILE" "POSTGRES_USER")"
+  pg_db="$(env_get "$ENV_FILE" "POSTGRES_DB")"
+  pw="$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")"
+  [ -n "$pw" ] || return 1
+  compose exec -T db psql -v ON_ERROR_STOP=1 -U "$pg_user" -d "$pg_db" -f - <<SQL
+ALTER USER "${pg_user}" WITH PASSWORD '${pw}';
+SQL
 }
 
 # Quick check: database up, and how the app sees it. A missing app answer is
