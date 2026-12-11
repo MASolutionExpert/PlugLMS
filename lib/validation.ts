@@ -37,6 +37,7 @@ export const createUserSchema = z
 
 export const updateUserSchema = z.object({
   fullName: fullName.optional(),
+  phone: z.string().trim().max(20).optional().or(z.literal('')),
   isActive: z.boolean().optional(),
   username: z.string().trim().min(3).max(50).optional().or(z.literal('')),
   password: z.string().min(8, 'رمز عبور باید حداقل ۸ کاراکتر باشد').max(72).optional().or(z.literal('')),

@@ -5,8 +5,15 @@ import { authorize } from '@/lib/auth-guard';
 import { errorResponse, requestMeta } from '@/lib/http';
 import { logAudit } from '@/lib/audit';
 import { parseBody, updateUserSchema } from '@/lib/validation';
+import { isValidIranMobile, normalizePhone } from '@/lib/shared';
 
-/** PATCH /api/users/[id] — update name, status, roles or password (users.manage only) */
+/**
+ * PATCH /api/users/[id] — update name, phone, status, roles or password (users.manage only).
+ *
+ * Staff targets (operators and super admins) are only editable by the super admin, and an
+ * operator can never hand out staff roles to a participant, so privilege escalation through
+ * this endpoint is impossible.
+ */
 export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const guard = authorize(request, 'users.manage');
   if (!guard.ok) return guard.response;
@@ -24,6 +31,20 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
   });
   if (!existing) return errorResponse('کاربر یافت نشد', 404);
 
+  const targetRoleNames = existing.roles.map((r) => r.role.name);
+  const targetIsSuperAdmin = targetRoleNames.includes('SUPER_ADMIN');
+  const targetIsStaff = targetIsSuperAdmin || targetRoleNames.includes('ADMIN');
+  const callerIsSuperAdmin = guard.auth.roles.includes('SUPER_ADMIN');
+
+  // Only the super admin may touch staff accounts in any way.
+  if (targetIsStaff && !callerIsSuperAdmin) {
+    return errorResponse('ویرایش کارمندان فقط توسط سوپر ادمین مجاز است', 403);
+  }
+  // An operator can never promote a participant into a staff role.
+  if (!callerIsSuperAdmin && parsed.data.roleNames?.includes('ADMIN')) {
+    return errorResponse('تغییر نقش فقط توسط سوپر ادمین مجاز است', 403);
+  }
+
   const isSelf = guard.auth.sub === userId;
   if (isSelf && parsed.data.isActive === false) {
     return errorResponse('نمی‌توانید حساب خودتان را غیرفعال کنید');
@@ -34,12 +55,20 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     if (taken) return errorResponse('این نام کاربری قبلاً استفاده شده است', 409);
   }
 
+  let phone: string | undefined;
+  if (parsed.data.phone !== undefined) {
+    phone = normalizePhone(parsed.data.phone);
+    if (!isValidIranMobile(phone)) return errorResponse('شماره موبایل نامعتبر است');
+    const phoneTaken = await prisma.user.findFirst({ where: { phone, id: { not: userId } } });
+    if (phoneTaken) return errorResponse('این شماره قبلاً ثبت شده است', 409);
+  }
+
   let roles = null;
   if (parsed.data.roleNames) {
     roles = await prisma.role.findMany({ where: { name: { in: parsed.data.roleNames } } });
     if (roles.length !== parsed.data.roleNames.length) return errorResponse('نقش انتخاب‌شده معتبر نیست');
 
-    const currentIsSuperAdmin = existing.roles.some((r) => r.role.name === 'SUPER_ADMIN');
+    const currentIsSuperAdmin = targetIsSuperAdmin;
     if (isSelf && currentIsSuperAdmin) {
       return errorResponse('نمی‌توانید نقش‌های حساب خودتان را تغییر دهید');
     }
@@ -51,6 +80,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     where: { id: userId },
     data: {
       fullName: parsed.data.fullName,
+      phone,
       isActive: parsed.data.isActive,
       username: parsed.data.username === '' ? null : parsed.data.username,
       password: passwordHash,
@@ -80,6 +110,53 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       changed: Object.keys(parsed.data).filter((key) => key !== 'password'),
       passwordChanged: !!passwordHash,
     },
+    ...requestMeta(request),
+  });
+
+  return NextResponse.json({ ok: true });
+}
+
+/**
+ * DELETE /api/users/[id] — remove a user (users.manage only).
+ *
+ * Self-deletion and the deletion of any super admin are refused outright, and an operator
+ * may only delete plain participants. Every user-owned FK cascades (audit logs keep their
+ * rows with a null user), so the hard delete stays consistent.
+ */
+export async function DELETE(request: NextRequest, context: { params: Promise<{ id: string }> }) {
+  const guard = authorize(request, 'users.manage');
+  if (!guard.ok) return guard.response;
+
+  const { id } = await context.params;
+  const userId = Number(id);
+  if (!Number.isInteger(userId) || userId <= 0) return errorResponse('شناسه کاربر نامعتبر است');
+
+  const existing = await prisma.user.findUnique({
+    where: { id: userId },
+    include: { roles: { include: { role: true } } },
+  });
+  if (!existing) return errorResponse('کاربر یافت نشد', 404);
+
+  if (guard.auth.sub === userId) {
+    return errorResponse('نمی‌توانید حساب خودتان را حذف کنید', 403);
+  }
+  if (existing.roles.some((r) => r.role.name === 'SUPER_ADMIN')) {
+    return errorResponse('حذف سوپر ادمین مجاز نیست', 403);
+  }
+
+  const callerIsSuperAdmin = guard.auth.roles.includes('SUPER_ADMIN');
+  if (!callerIsSuperAdmin && existing.roles.some((r) => r.role.name === 'ADMIN')) {
+    return errorResponse('حذف کارمند فقط توسط سوپر ادمین مجاز است', 403);
+  }
+
+  await prisma.user.delete({ where: { id: userId } });
+
+  await logAudit({
+    userId: guard.auth.sub,
+    action: 'delete_user',
+    entity: 'user',
+    entityId: userId,
+    meta: { fullName: existing.fullName },
     ...requestMeta(request),
   });
 

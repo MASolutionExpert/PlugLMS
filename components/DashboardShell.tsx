@@ -9,6 +9,7 @@ import {
   LogoutOutlined,
   MenuOutlined,
   SettingOutlined,
+  SolutionOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
 import { api } from '@/lib/api-client';
@@ -22,9 +23,10 @@ import BrandMark from './BrandMark';
 const { Header, Sider, Content } = Layout;
 const { Title, Text } = Typography;
 
-type ViewKey = 'users' | 'courses' | 'settings' | 'audit';
+type ViewKey = 'users' | 'staff' | 'courses' | 'settings' | 'audit';
 
 const VIEW_META: Record<ViewKey, { title: string; description: string }> = {
+  staff: { title: 'کارمندان', description: 'اپراتورها و مدیران سامانه' },
   users: { title: 'کاربران', description: 'کاربران سازمان، نقش‌ها و دسترسی‌ها' },
   courses: { title: 'دوره‌ها', description: 'دوره‌ها، اتاق‌های وبینار و شرکت‌کنندگان' },
   settings: { title: 'تنظیمات', description: 'پیامک، وبینار و نگهداشت داده‌ها' },
@@ -76,8 +78,11 @@ export default function DashboardShell() {
 
   if (!user) return null;
 
+  const isSuperAdmin = user.roles.includes('SUPER_ADMIN');
+
   const navItems = (
     [
+      isSuperAdmin && can('users.manage') && { key: 'staff', icon: <SolutionOutlined />, label: 'کارمندان' },
       can('users.manage') && { key: 'users', icon: <TeamOutlined />, label: 'کاربران' },
       (can('courses.view') || can('courses.manage')) && { key: 'courses', icon: <BookOutlined />, label: 'دوره‌ها' },
       can('settings.manage') && { key: 'settings', icon: <SettingOutlined />, label: 'تنظیمات' },
@@ -86,7 +91,8 @@ export default function DashboardShell() {
   ).filter(Boolean);
 
   const panels: Partial<Record<ViewKey, ReactNode>> = {
-    users: <UsersPanel />,
+    staff: <UsersPanel scope="staff" />,
+    users: <UsersPanel scope="participants" />,
     courses: <CoursesPanel />,
     settings: <SettingsPanel />,
     audit: <AuditPanel />,
@@ -177,9 +183,14 @@ export default function DashboardShell() {
             background: 'var(--surface)',
             borderBottom: '1px solid var(--line)',
             display: 'flex',
+            flexWrap: 'nowrap',
             alignItems: 'center',
             gap: 12,
             paddingInline: screens.lg ? 24 : 12,
+            paddingBlock: 8,
+            lineHeight: 1.3,
+            height: 'auto',
+            minHeight: 56,
             position: 'sticky',
             top: 0,
             zIndex: 20,
@@ -189,14 +200,18 @@ export default function DashboardShell() {
             <Button type="text" icon={<MenuOutlined />} onClick={() => setNavOpen(true)} aria-label="منو" />
           )}
           <div style={{ flex: 1, minWidth: 0 }}>
-            <Title level={5} style={{ margin: 0, lineHeight: 1.4 }}>
+            <Title
+              level={5}
+              style={{
+                margin: 0,
+                lineHeight: 1.4,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
               {meta.title}
             </Title>
-            {!screens.md && (
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                {meta.description}
-              </Text>
-            )}
           </div>
           {!screens.md && <BrandMark size={28} />}
         </Header>

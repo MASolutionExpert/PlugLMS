@@ -5,6 +5,38 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.5] — staff/participants split + mobile header fix
+
+### Added
+- The super-admin panel now has a dedicated **کارمندان** (staff) tab listing
+  operators and admins, separate from the **کاربران** (participants) tab for
+  regular users. Both tabs support create, edit and delete.
+- `DELETE /api/users/[id]`: hard delete with self-delete and super-admin
+  guards, audited as `delete_user`, cascading through the existing FK rules.
+- `GET /api/users?scope=staff|participants` scopes listings by role class
+  (staff = `SUPER_ADMIN`/`ADMIN`; participants = plain `PARTICIPANT`).
+
+### Changed
+- Operators (`ADMIN`) only see and manage participants: they cannot create
+  admins, edit staff accounts, or delete staff/super-admin accounts. Every
+  restriction is enforced server-side (403), not just hidden in the UI.
+- A `SUPER_ADMIN` account can never be deleted by anyone, and nobody can
+  delete their own account.
+- `updateUserSchema` accepts an optional `phone`, so a participant's phone can
+  be corrected from the panel.
+
+### Fixed
+- Panel headers on mobile: the sticky header was fixed-height with hidden
+  overflow, clipping the description line and half the title bar on narrow
+  screens. The header now hugs its content, the section description renders in
+  the page under the header, the toolbar wraps instead of overflowing, and the
+  admin name is hidden on very small screens.
+
+### Test
+- `npm run build`, `npm run typecheck` and `npm run test` green.
+- Dashboard verified in a browser at 390px and 1280px with mocked API data
+  (staff tab visibility by role, participants tab, no header clipping).
+
 ## [0.2.1-alpha.4] — UI/UX rebuild
 
 ### Changed
