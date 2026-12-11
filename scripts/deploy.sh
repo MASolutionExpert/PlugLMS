@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.3.2
+# pluglms-deploy-version: 2.3.3
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.3.2"
+SCRIPT_VERSION="2.3.3"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -396,7 +396,9 @@ ENV_EOF
     # Fill in missing keys on upgrade; rotate a secret that is still the
     # sample placeholder from .env.example (the app refuses to start with
     # it) or too short for the app's rules. POSTGRES_PASSWORD is never
-    # rotated: the database volume was initialized with it.
+    # rotated: the database volume was initialized with it. If it is lost
+    # entirely, update recovers it from the db container and stops with a
+    # clear error instead of inventing one that the volume rejects.
     local key val reset
     for key in IMAGE_TAG DB_IMAGE TOOLS_IMAGE APP_IMAGE POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD \
                APP_BIND APP_PORT APP_ORIGIN \
@@ -427,9 +429,12 @@ ENV_EOF
       if [ "$reset" -eq 1 ]; then
         case "$key" in
           DB_IMAGE) env_set "$target" "$key" "$DB_IMAGE" ;;
+          POSTGRES_USER) env_set "$target" "$key" "pluglms" ;;
+          POSTGRES_DB) env_set "$target" "$key" "pluglms" ;;
           TOOLS_IMAGE) env_set "$target" "$key" "$TOOLS_IMAGE" ;;
           APP_IMAGE) env_set "$target" "$key" "$APP_IMAGE" ;;
-          POSTGRES_PASSWORD|JWT_ACCESS_SECRET|JWT_REFRESH_SECRET|SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
+          POSTGRES_PASSWORD) : ;;
+        JWT_ACCESS_SECRET|JWT_REFRESH_SECRET|SETTINGS_ENCRYPTION_KEY) env_set "$target" "$key" "$(gen_secret 32)" ;;
           OTP_PEPPER) env_set "$target" "$key" "$(gen_secret 24)" ;;
           SUPER_ADMIN_USERNAME) env_set "$target" "$key" "$DEFAULT_USER" ;;
           SMS_PROVIDER) env_set "$target" "$key" "console" ;;
@@ -655,6 +660,27 @@ preflight_root() {
     info "This script needs root rights. Asking for the sudo password ..."
     sudo -v || fail "sudo is required."
   fi
+}
+
+# Refuse to start a download when the disk is nearly full: a pull that dies
+# on ENOSPC leaves a pending update behind. <context> is printed in the error.
+preflight_disk_space() {
+  local min_mb="$1" context="${2:-this operation}" avail_mb
+  avail_mb="$(df -Pm / 2>/dev/null | awk 'NR==2 {print $4}')"
+  case "$avail_mb" in ''|*[!0-9]*)
+    warn "Could not read the free disk space; continuing without the disk check."
+    return 0
+    ;;
+  esac
+  if [ "$avail_mb" -lt "$min_mb" ]; then
+    err "Only ${avail_mb} MB are free on / but at least ${min_mb} MB are needed for ${context}."
+    err "Free space first, for example:"
+    err "  sudo docker image prune -a -f    # removes images no container uses"
+    err "  sudo journalctl --vacuum-size=50M && sudo apt-get clean"
+    return 1
+  fi
+  info "Disk space OK (${avail_mb} MB free)."
+  return 0
 }
 
 preflight_docker() {
@@ -955,19 +981,92 @@ NGINX_EOF"
 }
 
 # ============================================================
+# Configuration recovery / preflight for update
+# ============================================================
+
+# Keys the stack cannot start without. Checked before anything is downloaded
+# or restarted, so a broken configuration fails fast with a clear list.
+ENV_REQUIRED_KEYS="POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER SUPER_ADMIN_USERNAME"
+
+# Keys restored from the containers when .env lost them (a full disk can
+# truncate .env writes; env_set uses mktemp+mv). The db container holds the
+# POSTGRES_* values, the app container its own secrets. Values are never
+# printed and never logged; only the key name is shown.
+ENV_RESTORE_KEYS_DB="POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB"
+ENV_RESTORE_KEYS_APP="SUPER_ADMIN_USERNAME JWT_ACCESS_SECRET JWT_REFRESH_SECRET SETTINGS_ENCRYPTION_KEY OTP_PEPPER SUPER_ADMIN_PHONE SMS_PROVIDER KAVENEGAR_API_KEY KAVENEGAR_SENDER"
+
+# Fill every missing/empty key in .env from the environment of a container
+# (works for running and stopped containers, unlike docker exec). Nothing is
+# overwritten: only keys that are absent or blank are filled.
+container_env_restore() {
+  local container="$1"; shift
+  local all key val
+  [ "$(as_root docker inspect -f '{{.Id}}' "$container" 2>/dev/null || true)" ] || return 0
+  all="$(as_root docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" 2>/dev/null || true)"
+  [ -n "$all" ] || { warn "Could not read the environment of ${container}; skipping the restore from it."; return 0; }
+  for key in "$@"; do
+    val="$(env_get "$ENV_FILE" "$key")"
+    [ -n "$val" ] && continue
+    val="$(printf '%s\n' "$all" | sed -n "s/^${key}=//p" | head -1)"
+    if [ -n "$val" ]; then
+      env_set "$ENV_FILE" "$key" "$val"
+      register_secret "$val"
+      info "Restored ${key} from the ${container} environment."
+    fi
+  done
+  return 0
+}
+
+# Stop the update BEFORE touching containers when required keys are still
+# missing, instead of failing half-way (broken backup, failed migration).
+env_require_keys() {
+  local key val missing=0
+  for key in "$@"; do
+    val="$(env_get "$ENV_FILE" "$key")"
+    if [ -z "$val" ]; then
+      err "Required configuration key ${key} is missing or empty in ${ENV_FILE}."
+      missing=1
+    fi
+  done
+  [ "$missing" -eq 0 ] || fail "The configuration is incomplete; update stopped before anything was changed. Repair ${ENV_FILE} or run 'pluglms-deploy install' (it repairs the existing configuration)."
+  return 0
+}
+
+# The seed needs the encrypted super-admin password. If .env lost it, ask for
+# a new one (same rules as install) instead of letting the migration fail.
+ensure_super_admin_password() {
+  local pw
+  [ -n "$(env_get "$ENV_FILE" "SUPER_ADMIN_PASSWORD_ENCRYPTED")" ] && return 0
+  init_prompt_io
+  if [ "${NONINTERACTIVE:-0}" -eq 1 ] || [ "$CAN_PROMPT" -ne 1 ]; then
+    fail "SUPER_ADMIN_PASSWORD_ENCRYPTED is empty in ${ENV_FILE}: the database seed would fail. Re-run 'pluglms-deploy update' in a terminal to set a new super-admin password, or run 'pluglms-deploy install'."
+  fi
+  warn "SUPER_ADMIN_PASSWORD_ENCRYPTED is empty; the seed needs it."
+  while :; do
+    prompt_text pw "Choose a new super-admin password (min 12 characters): " "" secret
+    validate_admin_password "$pw" && break
+  done
+  encrypt_super_admin_password "$pw"
+  return 0
+}
+
+# ============================================================
 # Update
 # ============================================================
 
 cmd_update() {
   [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here (${ENV_FILE} missing). Run: pluglms-deploy install"
   preflight_root
-  # Heal the configuration too: fill missing keys and repair values that
-  # would stop the app from booting (same rules as install), and regenerate
-  # the compose file (an install-time copy can be older than the current
-  # template; a stale template made compose print variable warnings).
+  log_line "update start (v${SCRIPT_VERSION})"
+  # Recover configuration that a full-disk crash truncated from the containers
+  # that still hold it, then heal the rest (same rules as install) and
+  # regenerate the compose file (a stale template made compose print variable
+  # warnings).
+  container_env_restore pluglms-db-1 $ENV_RESTORE_KEYS_DB
+  container_env_restore pluglms-app-1 $ENV_RESTORE_KEYS_APP
   write_env_file "$INSTALL_DIR"
   write_compose_file "$INSTALL_DIR"
-  log_line "update start (v${SCRIPT_VERSION})"
+  env_require_keys $ENV_REQUIRED_KEYS
 
   local current_tag latest_tag target previous_tag running_tag pending
   current_tag="$(env_get "$ENV_FILE" "IMAGE_TAG")"
@@ -1003,6 +1102,13 @@ cmd_update() {
     pending=1
   fi
 
+  # A pull that dies on ENOSPC leaves a pending update behind; check first.
+  if ! preflight_disk_space 3072 "pulling the new images"; then
+    [ "$pending" -eq 1 ] && env_set "$ENV_FILE" "IMAGE_TAG" "$previous_tag"
+    log_line "update finished: not enough disk space"
+    return 1
+  fi
+
   make_backup "pre-update" || warn "Backup failed; continuing with the update."
 
   info "Pulling the new images (app, tools and db) ..."
@@ -1033,6 +1139,10 @@ cmd_update() {
     log_line "update finished: pull failed"
     return 1
   fi
+
+  # The seed needs the encrypted super-admin password; ask for a new one now
+  # if .env lost it, so the migration below cannot fail for that reason.
+  ensure_super_admin_password
 
   info "Restarting with the new image ..."
   run_silent "docker compose up -d" compose up -d
@@ -1521,38 +1631,96 @@ cmd_backup() {
   make_backup "manual"
 }
 
-cmd_remove() {
-  local arg
+remove_usage() {
+  cat <<'RUSAGE_EOF'
+Usage: pluglms-deploy uninstall [options]
+       pluglms-deploy remove [options]      (alias)
+
+Removes PlugLMS completely: containers, database volume, networks, the
+project images (with the pull cache), /opt/pluglms (compose file, .env, logs)
+and the global pluglms-deploy command.
+
+Options:
+  --yes               No confirmation question
+  --purge-backups     Also delete the database backups in /opt/pluglms/backups
+                      (default: the backups are kept)
+  -h, --help          Show this help
+RUSAGE_EOF
+}
+
+cmd_uninstall() {
+  local arg purge_backups=0 answer="n" ab=""
   for arg in "$@"; do
     case "$arg" in
-      --yes|-y) NONINTERACTIVE=1 ;;
-      *)        err "Unknown option: $arg (use: pluglms-deploy remove --yes)"; return 1 ;;
+      --yes|-y)        NONINTERACTIVE=1 ;;
+      --purge-backups) purge_backups=1 ;;
+      -h|--help)       remove_usage; return 0 ;;
+      *)               err "Unknown option: $arg (help: pluglms-deploy uninstall --help)"; return 1 ;;
     esac
   done
   preflight_root
-  [ -f "$ENV_FILE" ] || fail "PlugLMS is not installed here."
-  local answer="n"
+  if [ ! -f "$ENV_FILE" ] && [ -z "$(as_root docker ps -aq --filter 'name=pluglms-' 2>/dev/null || true)" ]; then
+    info "PlugLMS is not installed here. Nothing to remove."
+    return 0
+  fi
   if [ "${NONINTERACTIVE:-0}" -eq 1 ]; then
     answer="y"
   else
     init_prompt_io
     if [ "$CAN_PROMPT" -eq 1 ]; then
-      prompt_yes_no answer "This DELETES all PlugLMS data (database volume included). Continue?" "n"
+      prompt_yes_no answer "This DELETES all PlugLMS containers, data and configuration. Continue?" "n"
+      if [ "$answer" = "y" ] && [ "$purge_backups" -eq 0 ]; then
+        prompt_yes_no ab "Also delete the database backups in ${BACKUP_DIR}? They are kept by default." "n"
+        [ "$ab" = "y" ] && purge_backups=1
+      fi
     else
-      fail "Removal deletes all data, so confirm it in a terminal or run: pluglms-deploy remove --yes"
+      fail "Uninstall deletes all data, so confirm it in a terminal or run: pluglms-deploy uninstall --yes"
     fi
   fi
   [ "$answer" = "y" ] || { info "Aborted. Nothing was removed."; return 0; }
-  info "Stopping and removing containers and data ..."
-  run_silent "docker compose down -v" compose down -v --remove-orphans
+
+  info "Stopping and removing containers, volumes and networks ..."
+  if [ -f "$COMPOSE_FILE" ]; then
+    run_silent "docker compose down -v" compose down -v --remove-orphans || true
+  else
+    local ids
+    ids="$(as_root docker ps -aq --filter 'name=pluglms-' 2>/dev/null || true)"
+    [ -n "$ids" ] && as_root docker rm -f $ids >/dev/null 2>&1 || true
+    ids="$(as_root docker volume ls -q --filter 'name=pluglms_' 2>/dev/null || true)"
+    [ -n "$ids" ] && as_root docker volume rm -f $ids >/dev/null 2>&1 || true
+    ids="$(as_root docker network ls -q --filter 'name=pluglms' 2>/dev/null || true)"
+    [ -n "$ids" ] && as_root docker network rm $ids >/dev/null 2>&1 || true
+  fi
+
+  info "Removing the PlugLMS images and their pull cache ..."
+  as_root docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+    | grep -F -e "${APP_IMAGE}:" -e "${TOOLS_IMAGE}:" -e "${DB_IMAGE%:*}:" \
+    | while read -r img; do as_root docker rmi -f "$img" >/dev/null 2>&1 || true; done
+  as_root docker image prune -f >/dev/null 2>&1 || true
+
+  info "Removing the configuration and the global command ..."
   as_root rm -f /etc/nginx/sites-enabled/pluglms /etc/nginx/sites-available/pluglms
   if as_root nginx -t >/dev/null 2>&1; then
     as_root systemctl reload nginx >/dev/null 2>&1 || true
   fi
-  as_root rm -rf "$INSTALL_DIR"
+  if [ "$purge_backups" -eq 1 ]; then
+    as_root rm -rf "$INSTALL_DIR"
+    info "Database backups were deleted."
+  elif [ -d "$BACKUP_DIR" ]; then
+    local leftovers
+    leftovers="$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name backups 2>/dev/null || true)"
+    [ -n "$leftovers" ] && as_root rm -rf $leftovers
+    info "Database backups were kept in ${BACKUP_DIR}."
+  else
+    as_root rm -rf "$INSTALL_DIR"
+  fi
   as_root rm -f "$GLOBAL_CMD"
   info "PlugLMS was removed from this server."
+  if [ "$purge_backups" -eq 0 ] && [ -d "$BACKUP_DIR" ]; then
+    dim "Reinstall any time: curl -fsSL ${RAW_URL} | bash -s -- install"
+  fi
 }
+
 
 # ============================================================
 # Self-update (update this script itself)
@@ -1649,7 +1817,8 @@ Usage:
   pluglms-deploy db <action>       Database operations: backup, restore, list,
                                    status, health, doctor, migrate (help: db help)
   pluglms-deploy restart           Restart the app
-  pluglms-deploy remove            Remove PlugLMS and its data
+  pluglms-deploy uninstall         Remove PlugLMS completely (alias: remove);
+                                   --purge-backups also deletes the backups
   pluglms-deploy self-update       Update this deploy script itself
   pluglms-deploy menu              Interactive menu
   pluglms-deploy --version         Print the deploy script version
@@ -1678,9 +1847,10 @@ menu() {
     echo " 5) Database (backup / restore / doctor)"
     echo " 6) Restart"
     echo " 7) Update this deploy script"
-    echo " 8) Exit"
+    echo " 8) Remove PlugLMS (uninstall)"
+    echo " 9) Exit"
     local choice=""
-    printf '%b' "${C_CYAN}Choose [1-8]: ${C_RESET}" >&"$PROMPT_FD"
+    printf '%b' "${C_CYAN}Choose [1-9]: ${C_RESET}" >&"$PROMPT_FD"
     IFS= read -r choice <&"$PROMPT_FD" || exit 0
     case "$choice" in
       1) cmd_install ;;
@@ -1690,7 +1860,8 @@ menu() {
       5) db_menu ;;
       6) cmd_restart ;;
       7) cmd_self_update ;;
-      8) exit 0 ;;
+      8) cmd_uninstall ;;
+      9) exit 0 ;;
       *) : ;;
     esac
   done
@@ -1733,9 +1904,9 @@ main() {
     restart)
       cmd_restart
       ;;
-    remove)
+    remove|uninstall)
       shift
-      cmd_remove "$@"
+      cmd_uninstall "$@"
       ;;
     self-update)
       cmd_self_update

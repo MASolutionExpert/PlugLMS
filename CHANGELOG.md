@@ -5,6 +5,37 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.7] — installer 2.3.3: uninstall command + hardened update
+
+### Added
+- `pluglms-deploy uninstall` (alias: `remove`) removes the whole stack: containers,
+  database volume, networks, the project images with their pull cache,
+  `/opt/pluglms` (compose file, `.env`, logs) and the global command. Database
+  backups in `/opt/pluglms/backups` are kept by default; `--purge-backups`
+  deletes them too. The interactive menu offers the same action.
+- `update` now checks the free disk space before pulling (needs 3 GB) and stops
+  with clear cleanup hints instead of dying on "No space left on device" and
+  leaving a pending update behind.
+
+### Fixed
+- `update` recovers configuration that a full-disk crash truncated in `.env`:
+  before anything is changed, missing/empty `POSTGRES_*` values are restored
+  from the db container and the app secrets (JWT, settings key, OTP pepper, SMS)
+  from the app container. Values are never printed or logged.
+- The `.env` heal pass no longer invents a `POSTGRES_PASSWORD` (the database
+  volume was initialized with the original one); a lost password stops the
+  update with a clear error instead of a broken database login later.
+- Missing `POSTGRES_USER`/`POSTGRES_DB` are defaulted to `pluglms` again.
+- `update` verifies every required configuration key before pulling images and
+  stops with a per-key list when the configuration is incomplete, instead of
+  failing half-way (broken backup, failed migration).
+- When `SUPER_ADMIN_PASSWORD_ENCRYPTED` was lost, `update` asks for a new
+  super-admin password (same rules as install) instead of letting the
+  migration/seed fail; without a terminal it stops with an actionable message.
+
+### Upgrade
+- `sudo pluglms-deploy self-update && sudo pluglms-deploy update`
+
 ## [0.2.1-alpha.6] — installer: unblock failed updates
 
 ### Fixed

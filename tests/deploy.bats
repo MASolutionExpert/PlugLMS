@@ -453,3 +453,96 @@ APP_ENV_KEYS=(
 @test "usage documents the db subcommand" {
   grep -q 'pluglms-deploy db <action>' "${SCRIPT_PATH}"
 }
+
+# ---- update preflight hardening -------------------------------------------
+
+@test "preflight_disk_space refuses to continue on a nearly full disk" {
+  run lib "preflight_disk_space 999999999 'pulling the new images' 2>&1"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Only"*"MB are free"* ]]
+  [[ "$output" == *"docker image prune -a -f"* ]]
+}
+
+@test "preflight_disk_space passes when enough space is free" {
+  run lib "preflight_disk_space 1 'a tiny operation' 2>&1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Disk space OK"* ]]
+}
+
+@test "env_require_keys lists every missing required key and stops" {
+  f="$(mktemp)"
+  printf 'POSTGRES_USER=pluglms\n' > "$f"
+  run lib "ENV_FILE='${f}'; env_require_keys POSTGRES_USER POSTGRES_PASSWORD JWT_ACCESS_SECRET 2>&1"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"POSTGRES_PASSWORD is missing"* ]]
+  [[ "$output" == *"JWT_ACCESS_SECRET is missing"* ]]
+  [[ "$output" != *"POSTGRES_USER is missing"* ]]
+  rm -f "$f"
+}
+
+@test "env_require_keys passes when all keys are set" {
+  f="$(mktemp)"
+  printf 'POSTGRES_USER=pluglms\nOTP_PEPPER=abcdef0123456789\n' > "$f"
+  run lib "ENV_FILE='${f}'; env_require_keys POSTGRES_USER OTP_PEPPER"
+  [ "$status" -eq 0 ]
+  rm -f "$f"
+}
+
+@test "container_env_restore fills only missing keys and never prints values" {
+  f="$(mktemp)"
+  printf 'JWT_ACCESS_SECRET=already-set\n' > "$f"
+  stub='docker() { [ "$1" = inspect ] || return 1; if [ "$2" = -f ]; then printf "c0ffee\n"; else printf "JWT_ACCESS_SECRET=fromcontainer\nOTP_PEPPER=pepper-from-container\n"; fi; return 0; }; as_root() { "$@"; }'
+  run lib "ENV_FILE='${f}'; ${stub}; container_env_restore pluglms-app-1 JWT_ACCESS_SECRET OTP_PEPPER"
+  [ "$status" -eq 0 ]
+  grep -q '^JWT_ACCESS_SECRET=already-set$' "$f"
+  grep -q '^OTP_PEPPER=pepper-from-container$' "$f"
+  [[ "$output" != *"pepper-from-container"* ]]
+  [[ "$output" == *"Restored OTP_PEPPER"* ]]
+  rm -f "$f"
+}
+
+@test "container_env_restore is a no-op when the container does not exist" {
+  f="$(mktemp)"
+  stub='docker() { return 1; }; as_root() { "$@"; }'
+  run lib "ENV_FILE='${f}'; ${stub}; container_env_restore pluglms-app-1 OTP_PEPPER"
+  [ "$status" -eq 0 ]
+  [ ! -s "$f" ]
+  rm -f "$f"
+}
+
+@test "the heal pass defaults POSTGRES_USER and POSTGRES_DB but never invents POSTGRES_PASSWORD" {
+  d="$(mktemp -d)"
+  printf 'POSTGRES_USER=\nPOSTGRES_DB=\nAPP_PORT=8080\n' > "${d}/.env"
+  run lib "write_env_file '${d}'"
+  [ "$status" -eq 0 ]
+  grep -q '^POSTGRES_USER=pluglms$' "${d}/.env"
+  grep -q '^POSTGRES_DB=pluglms$' "${d}/.env"
+  ! grep -q '^POSTGRES_PASSWORD=' "${d}/.env"
+  rm -rf "$d"
+}
+
+# ---- uninstall ------------------------------------------------------------
+
+@test "uninstall --help prints the usage and succeeds" {
+  run bash -c "echo | bash '${SCRIPT_PATH}' uninstall --help < /dev/null 2>&1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"pluglms-deploy uninstall"* ]]
+  [[ "$output" == *"--purge-backups"* ]]
+}
+
+@test "uninstall rejects unknown options" {
+  run bash -c "echo | bash '${SCRIPT_PATH}' uninstall --bogus < /dev/null 2>&1"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown option"* ]]
+}
+
+@test "remove stays a working alias of uninstall" {
+  run bash -c "echo | bash '${SCRIPT_PATH}' remove --bogus < /dev/null 2>&1"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown option"* ]]
+}
+
+@test "usage and menu document the uninstall command" {
+  grep -q 'pluglms-deploy uninstall' "${SCRIPT_PATH}"
+  grep -q 'Remove PlugLMS (uninstall)' "${SCRIPT_PATH}"
+}
