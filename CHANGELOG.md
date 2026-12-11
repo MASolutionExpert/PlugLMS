@@ -5,6 +5,21 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.10] — installer 2.3.6: test coverage for the install password-sync path
+
+### Tests
+- `deploy.sh` (installer 2.3.6): extracted the install-time database password
+  stage into `install_db_password_stage` (behavior unchanged) so it can be
+  tested directly.
+- New bats tests for the install password-sync path: `db_sync_password` sends
+  `ALTER USER` over stdin only (never on a command line, never in output) and
+  fails fast on an empty password; the install stage generates and registers a
+  lost password, starts the db alone on an existing volume, waits for
+  readiness, aligns the password, and fails loudly when the database never
+  becomes ready or the alignment fails.
+- Added the two-phase migration rule (expand → backfill → contract) to the
+  `database-migrations` skill.
+
 ## [0.2.1-alpha.9] — installer 2.3.5: install heals a lost database password (P1000)
 
 ### Fixed

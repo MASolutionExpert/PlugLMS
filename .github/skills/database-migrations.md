@@ -52,6 +52,23 @@ Then verify on a **clean** database before release (see Verification below).
 - Choose `onDelete` deliberately (`Cascade` / `SetNull` / `Restrict`) and note the intent with a
   short English comment.
 
+## Two-phase migrations (expand → backfill → contract)
+
+Any change that narrows or removes something (drop a column, tighten a type, remove a value)
+ships in **two releases**, never in one:
+
+1. **Expand (this release):** ship only the additive part — the new column/table/index — plus
+   an idempotent backfill for existing rows (in the migration or the seed). Old data stays
+   readable; the old code path keeps working.
+2. **Backfill:** fill existing rows idempotently (second run must be a no-op). Never
+   backfill by hand on the server.
+3. **Contract (a later release, after the owner confirms):** drop the old column/constraint
+   only once no code path reads it anymore. A `DROP` never rides along with the change that
+   made it unnecessary.
+
+Example: `examTimeLimitSeconds` was removed this way — one migration added the replacement,
+the drop (`DROP COLUMN`) landed in a later release.
+
 ## Destructive-change ladder
 
 - **Add** column/table/index → generally safe; make new columns nullable or defaulted.

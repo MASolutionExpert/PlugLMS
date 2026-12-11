@@ -521,6 +521,103 @@ APP_ENV_KEYS=(
   rm -rf "$d"
 }
 
+# ---- install: database password sync stage ---------------------------------
+
+# db_sync_password sends ALTER USER over stdin inside the db container; the
+# password must never appear on a command line or in any output.
+@test "db_sync_password pipes ALTER USER on stdin and never in argv" {
+  f="$(mktemp)"
+  printf 'POSTGRES_USER=pluglms\nPOSTGRES_DB=pluglms\nPOSTGRES_PASSWORD=hunter2\n' > "$f"
+  stub='compose() { printf "%s\n" "$*" > "${CAPTURE}"; cat > "${CAPTURE}.stdin"; }'
+  run lib "ENV_FILE='${f}'; CAPTURE='${f}.argv'; ${stub}; db_sync_password"
+  [ "$status" -eq 0 ]
+  grep -q -- '-f -$' "${f}.argv"
+  grep -q 'ON_ERROR_STOP=1' "${f}.argv"
+  grep -q -- '-U pluglms' "${f}.argv"
+  grep -q -- '-d pluglms' "${f}.argv"
+  ! grep -q 'hunter2' "${f}.argv"
+  grep -qF 'ALTER USER "pluglms" WITH PASSWORD '\''hunter2'\'';' "${f}.stdin"
+  [[ "$output" != *"hunter2"* ]]
+  rm -f "$f" "${f}.argv" "${f}.stdin"
+}
+
+@test "db_sync_password fails fast when POSTGRES_PASSWORD is empty" {
+  f="$(mktemp)"
+  printf 'POSTGRES_USER=pluglms\nPOSTGRES_DB=pluglms\nPOSTGRES_PASSWORD=\n' > "$f"
+  stub='compose() { echo "COMPOSE-WAS-CALLED" >&2; }'
+  run lib "ENV_FILE='${f}'; ${stub}; db_sync_password"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"COMPOSE-WAS-CALLED"* ]]
+  rm -f "$f"
+}
+
+@test "install stage: a lost POSTGRES_PASSWORD is generated and registered, db untouched without a volume" {
+  d="$(mktemp -d)"
+  printf 'POSTGRES_USER=pluglms\nPOSTGRES_PASSWORD=\n' > "${d}/.env"
+  stub='as_root() { "$@"; }; docker() { [ "$1" = volume ] && return 0; return 1; }; compose() { echo "COMPOSE-CALLED" >&2; return 1; }'
+  run lib "ENV_FILE='${d}/.env'; LOG_DIR='${d}/logs'; LOG_FILE='${d}/logs/deploy.log'; ${stub}; install_db_password_stage"
+  [ "$status" -eq 0 ]
+  pw="$(grep '^POSTGRES_PASSWORD=' "${d}/.env" | cut -d= -f2-)"
+  [ "${#pw}" -eq 48 ]
+  [[ "$pw" =~ ^[0-9a-f]+$ ]]
+  [[ "$output" != *"${pw}"* ]]
+  [[ "$output" != *"COMPOSE-CALLED"* ]]
+  rm -rf "$d"
+}
+
+@test "install stage: existing volume starts the db alone and keeps a working password" {
+  d="$(mktemp -d)"
+  printf 'POSTGRES_USER=pluglms\nPOSTGRES_DB=pluglms\nPOSTGRES_PASSWORD=keepme\n' > "${d}/.env"
+  stub='as_root() { "$@"; }; docker() { [ "$1" = volume ] && echo pluglms_db-data; }; compose() { printf "%s\n" "$*" >> "$CAPTURE"; return 0; }; db_sync_password() { printf "SYNC\n" >> "$CAPTURE"; }'
+  run lib "ENV_FILE='${d}/.env'; CAPTURE='${d}/calls'; LOG_DIR='${d}/logs'; LOG_FILE='${d}/logs/deploy.log'; ${stub}; install_db_password_stage"
+  [ "$status" -eq 0 ]
+  grep -q '^up -d db$' "${d}/calls"
+  ! grep -q '^SYNC$' "${d}/calls"
+  grep -q '^POSTGRES_PASSWORD=keepme$' "${d}/.env"
+  rm -rf "$d"
+}
+
+@test "install stage: empty password with an existing volume is generated and synced" {
+  d="$(mktemp -d)"
+  printf 'POSTGRES_USER=pluglms\nPOSTGRES_DB=pluglms\nPOSTGRES_PASSWORD=\n' > "${d}/.env"
+  stub='as_root() { "$@"; }; docker() { [ "$1" = volume ] && echo pluglms_db-data; }; compose() { printf "%s\n" "$*" >> "$CAPTURE"; cat > "${CAPTURE}.stdin"; return 0; }; sleep() { :; }'
+  run lib "ENV_FILE='${d}/.env'; CAPTURE='${d}/calls'; LOG_DIR='${d}/logs'; LOG_FILE='${d}/logs/deploy.log'; ${stub}; install_db_password_stage"
+  [ "$status" -eq 0 ]
+  pw="$(grep '^POSTGRES_PASSWORD=' "${d}/.env" | cut -d= -f2-)"
+  [ "${#pw}" -eq 48 ]
+  grep -q '^up -d db$' "${d}/calls"
+  grep -qF "ALTER USER \"pluglms\" WITH PASSWORD '${pw}';" "${d}/calls.stdin"
+  rm -rf "$d"
+}
+
+@test "install stage: a database that never becomes ready fails the install" {
+  d="$(mktemp -d)"
+  printf 'POSTGRES_USER=pluglms\nPOSTGRES_PASSWORD=pw\n' > "${d}/.env"
+  stub='as_root() { "$@"; }; docker() { [ "$1" = volume ] && echo pluglms_db-data; }; compose() { case "$*" in *"up -d db"*) return 0 ;; *) return 1 ;; esac; }; sleep() { :; }'
+  run lib "ENV_FILE='${d}/.env'; LOG_DIR='${d}/logs'; LOG_FILE='${d}/logs/deploy.log'; ${stub}; install_db_password_stage"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"did not become ready"* ]]
+  rm -rf "$d"
+}
+
+@test "install stage: a failed password alignment fails the install without leaking the value" {
+  d="$(mktemp -d)"
+  printf 'POSTGRES_USER=pluglms\nPOSTGRES_DB=pluglms\nPOSTGRES_PASSWORD=\n' > "${d}/.env"
+  stub='as_root() { "$@"; }; docker() { [ "$1" = volume ] && echo pluglms_db-data; }; compose() { case "$*" in *"pg_isready"*) return 0 ;; *) return 1 ;; esac; }; sleep() { :; }'
+  run lib "ENV_FILE='${d}/.env'; LOG_DIR='${d}/logs'; LOG_FILE='${d}/logs/deploy.log'; ${stub}; install_db_password_stage"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Could not align the database password"* ]]
+  pw="$(grep '^POSTGRES_PASSWORD=' "${d}/.env" | cut -d= -f2-)"
+  [ "${#pw}" -eq 48 ]
+  [[ "$output" != *"${pw}"* ]]
+  rm -rf "$d"
+}
+
+@test "cmd_install wires the database password stage before the stack starts" {
+  grep -q 'install_db_password_stage || return 1' "${SCRIPT_PATH}"
+  ! grep -q 'local db_volume pw_fill=0' "${SCRIPT_PATH}"
+}
+
 # ---- uninstall ------------------------------------------------------------
 
 @test "uninstall --help prints the usage and succeeds" {

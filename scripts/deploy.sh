@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.3.5
+# pluglms-deploy-version: 2.3.6
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.3.5"
+SCRIPT_VERSION="2.3.6"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -905,38 +905,9 @@ cmd_install() {
 
   # An existing database volume was initialized with the POSTGRES_PASSWORD of
   # its first install; the postgres image ignores POSTGRES_PASSWORD for a
-  # volume that already has data. If that password was lost and a new one had
-  # to be written, bring the database up alone first and set the database
-  # user's password to the value in .env, so migrations can authenticate.
-  local db_volume pw_fill=0
-  db_volume="$(as_root docker volume ls -q --filter name=pluglms_db-data 2>/dev/null || true)"
-  if [ -z "$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")" ]; then
-    env_set "$ENV_FILE" "POSTGRES_PASSWORD" "$(gen_secret 24)"
-    register_secret "$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")"
-    pw_fill=1
-    info "POSTGRES_PASSWORD was empty in ${ENV_FILE}; a new one was generated."
-  fi
-  if [ -n "$db_volume" ]; then
-    info "Existing database volume found; starting the database alone ..."
-    run_silent "docker compose up -d db" compose up -d db
-    local tries=1
-    until compose exec -T db pg_isready -U "$(env_get "$ENV_FILE" "POSTGRES_USER")" >/dev/null 2>&1; do
-      if [ "$tries" -ge 30 ]; then
-        err "The database did not become ready. Check: cd ${INSTALL_DIR} && sudo docker compose logs db"
-        return 1
-      fi
-      sleep 2
-      tries=$((tries + 1))
-    done
-    if [ "$pw_fill" -eq 1 ]; then
-      if db_sync_password; then
-        info "The database user password was aligned with ${ENV_FILE}."
-      else
-        err "Could not align the database password. Check: cd ${INSTALL_DIR} && sudo docker compose logs db"
-        return 1
-      fi
-    fi
-  fi
+  # volume that already has data. Fill a lost password and align the database
+  # user with .env before the stack (and its migrations) starts.
+  install_db_password_stage || return 1
 
   if [ -n "$admin_pw" ]; then
     encrypt_super_admin_password "$admin_pw"
@@ -1273,6 +1244,44 @@ db_sync_password() {
   compose exec -T db psql -v ON_ERROR_STOP=1 -U "$pg_user" -d "$pg_db" -f - <<SQL
 ALTER USER "${pg_user}" WITH PASSWORD '${pw}';
 SQL
+}
+
+# Install stage: make the database password consistent before the full stack
+# starts. If POSTGRES_PASSWORD was lost (empty in .env), generate one and
+# remember to re-align the database user with it. If a database volume already
+# exists, start the db service alone, wait until it is ready, and set the
+# database user's password to the value in .env, so migrations can
+# authenticate.
+install_db_password_stage() {
+  local db_volume pw_fill=0
+  db_volume="$(as_root docker volume ls -q --filter name=pluglms_db-data 2>/dev/null || true)"
+  if [ -z "$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")" ]; then
+    env_set "$ENV_FILE" "POSTGRES_PASSWORD" "$(gen_secret 24)"
+    register_secret "$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")"
+    pw_fill=1
+    info "POSTGRES_PASSWORD was empty in ${ENV_FILE}; a new one was generated."
+  fi
+  if [ -n "$db_volume" ]; then
+    info "Existing database volume found; starting the database alone ..."
+    run_silent "docker compose up -d db" compose up -d db
+    local tries=1
+    until compose exec -T db pg_isready -U "$(env_get "$ENV_FILE" "POSTGRES_USER")" >/dev/null 2>&1; do
+      if [ "$tries" -ge 30 ]; then
+        err "The database did not become ready. Check: cd ${INSTALL_DIR} && sudo docker compose logs db"
+        return 1
+      fi
+      sleep 2
+      tries=$((tries + 1))
+    done
+    if [ "$pw_fill" -eq 1 ]; then
+      if db_sync_password; then
+        info "The database user password was aligned with ${ENV_FILE}."
+      else
+        err "Could not align the database password. Check: cd ${INSTALL_DIR} && sudo docker compose logs db"
+        return 1
+      fi
+    fi
+  fi
 }
 
 # Quick check: database up, and how the app sees it. A missing app answer is
