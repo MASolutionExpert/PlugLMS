@@ -1062,11 +1062,15 @@ cmd_update() {
   # that still hold it, then heal the rest (same rules as install) and
   # regenerate the compose file (a stale template made compose print variable
   # warnings).
-  container_env_restore pluglms-db-1 $ENV_RESTORE_KEYS_DB
-  container_env_restore pluglms-app-1 $ENV_RESTORE_KEYS_APP
+  local db_keys=() app_keys=() required_keys=()
+  read -r -a db_keys <<< "$ENV_RESTORE_KEYS_DB"
+  read -r -a app_keys <<< "$ENV_RESTORE_KEYS_APP"
+  read -r -a required_keys <<< "$ENV_REQUIRED_KEYS"
+  container_env_restore pluglms-db-1 "${db_keys[@]}"
+  container_env_restore pluglms-app-1 "${app_keys[@]}"
   write_env_file "$INSTALL_DIR"
   write_compose_file "$INSTALL_DIR"
-  env_require_keys $ENV_REQUIRED_KEYS
+  env_require_keys "${required_keys[@]}"
 
   local current_tag latest_tag target previous_tag running_tag pending
   current_tag="$(env_get "$ENV_FILE" "IMAGE_TAG")"
@@ -1683,13 +1687,13 @@ cmd_uninstall() {
   if [ -f "$COMPOSE_FILE" ]; then
     run_silent "docker compose down -v" compose down -v --remove-orphans || true
   else
-    local ids
-    ids="$(as_root docker ps -aq --filter 'name=pluglms-' 2>/dev/null || true)"
-    [ -n "$ids" ] && as_root docker rm -f $ids >/dev/null 2>&1 || true
-    ids="$(as_root docker volume ls -q --filter 'name=pluglms_' 2>/dev/null || true)"
-    [ -n "$ids" ] && as_root docker volume rm -f $ids >/dev/null 2>&1 || true
-    ids="$(as_root docker network ls -q --filter 'name=pluglms' 2>/dev/null || true)"
-    [ -n "$ids" ] && as_root docker network rm $ids >/dev/null 2>&1 || true
+    local ids=()
+    mapfile -t ids < <(as_root docker ps -aq --filter 'name=pluglms-' 2>/dev/null || true)
+    if [ "${#ids[@]}" -gt 0 ]; then as_root docker rm -f "${ids[@]}" >/dev/null 2>&1 || true; fi
+    mapfile -t ids < <(as_root docker volume ls -q --filter 'name=pluglms_' 2>/dev/null || true)
+    if [ "${#ids[@]}" -gt 0 ]; then as_root docker volume rm -f "${ids[@]}" >/dev/null 2>&1 || true; fi
+    mapfile -t ids < <(as_root docker network ls -q --filter 'name=pluglms' 2>/dev/null || true)
+    if [ "${#ids[@]}" -gt 0 ]; then as_root docker network rm "${ids[@]}" >/dev/null 2>&1 || true; fi
   fi
 
   info "Removing the PlugLMS images and their pull cache ..."
@@ -1707,9 +1711,9 @@ cmd_uninstall() {
     as_root rm -rf "$INSTALL_DIR"
     info "Database backups were deleted."
   elif [ -d "$BACKUP_DIR" ]; then
-    local leftovers
-    leftovers="$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name backups 2>/dev/null || true)"
-    [ -n "$leftovers" ] && as_root rm -rf $leftovers
+    local leftovers=()
+    mapfile -t leftovers < <(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name backups 2>/dev/null || true)
+    if [ "${#leftovers[@]}" -gt 0 ]; then as_root rm -rf "${leftovers[@]}"; fi
     info "Database backups were kept in ${BACKUP_DIR}."
   else
     as_root rm -rf "$INSTALL_DIR"
