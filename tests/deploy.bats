@@ -536,9 +536,9 @@ APP_ENV_KEYS=(
   grep -q -- '-U pluglms' "${f}.argv"
   grep -q -- '-d pluglms' "${f}.argv"
   ! grep -q 'hunter2' "${f}.argv"
-  grep -qF 'ALTER USER "pluglms" WITH PASSWORD '\''hunter2'\'';' "${f}.stdin"
+  grep -qF 'ALTER USER "pluglms" WITH PASSWORD '\''hunter2'\'';' "${f}.argv.stdin"
   [[ "$output" != *"hunter2"* ]]
-  rm -f "$f" "${f}.argv" "${f}.stdin"
+  rm -f "$f" "${f}.argv" "${f}.argv.stdin"
 }
 
 @test "db_sync_password fails fast when POSTGRES_PASSWORD is empty" {
@@ -603,7 +603,7 @@ APP_ENV_KEYS=(
 @test "install stage: a failed password alignment fails the install without leaking the value" {
   d="$(mktemp -d)"
   printf 'POSTGRES_USER=pluglms\nPOSTGRES_DB=pluglms\nPOSTGRES_PASSWORD=\n' > "${d}/.env"
-  stub='as_root() { "$@"; }; docker() { [ "$1" = volume ] && echo pluglms_db-data; }; compose() { case "$*" in *"pg_isready"*) return 0 ;; *) return 1 ;; esac; }; sleep() { :; }'
+  stub='as_root() { "$@"; }; docker() { [ "$1" = volume ] && echo pluglms_db-data; }; compose() { case "$*" in *"pg_isready"*|*"up -d db"*) return 0 ;; *) return 1 ;; esac; }; sleep() { :; }'
   run lib "ENV_FILE='${d}/.env'; LOG_DIR='${d}/logs'; LOG_FILE='${d}/logs/deploy.log'; ${stub}; install_db_password_stage"
   [ "$status" -eq 1 ]
   [[ "$output" == *"Could not align the database password"* ]]
@@ -615,7 +615,8 @@ APP_ENV_KEYS=(
 
 @test "cmd_install wires the database password stage before the stack starts" {
   grep -q 'install_db_password_stage || return 1' "${SCRIPT_PATH}"
-  ! grep -q 'local db_volume pw_fill=0' "${SCRIPT_PATH}"
+  body="$(awk '/^cmd_install\(\) \{/{f=1; next} f && /^\}/{exit} f' "${SCRIPT_PATH}")"
+  ! grep -q 'db_volume' <<<"$body"
 }
 
 # ---- uninstall ------------------------------------------------------------
