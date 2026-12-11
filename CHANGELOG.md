@@ -5,6 +5,26 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.9] — installer 2.3.5: install heals a lost database password (P1000)
+
+### Fixed
+- `install` now recovers lost configuration keys from the still-existing
+  containers before it reads or writes `.env` (the same recovery `update`
+  already did), so a truncated `.env` no longer leads to a fresh secret.
+- When an existing `db-data` volume is found and `POSTGRES_PASSWORD` had to be
+  generated (the old one was lost with `.env`), `install` starts the database
+  alone first and sets the database user's password to the value in `.env` over
+  the trusted local socket, so migrations no longer fail with PostgreSQL error
+  `P1000` (password authentication failed) after a lost `.env`. No password is
+  printed or logged; `POSTGRES_PASSWORD` is never rotated while it is known.
+- Cosmetic: fixed a misindented line in the `.env` heal block.
+
+### Audit
+- Re-reviewed the alpha.7/alpha.8 hardening (disk-space preflight, config
+  recovery, pull retries with tag rollback, pending-update finishing,
+  uninstall, self-update verification): all root-cause fixes, none of them
+  masks an error.
+
 ## [0.2.1-alpha.8] — installer 2.3.4: self-update verifies the installed script
 
 ### Fixed
