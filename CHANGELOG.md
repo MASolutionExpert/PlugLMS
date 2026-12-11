@@ -5,6 +5,23 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.8] — installer 2.3.4: self-update verifies the installed script
+
+### Fixed
+- `self-update` now verifies the copy it writes to `/opt/pluglms/deploy.sh`
+  (`bash -n` plus a version-header check) and aborts loudly if the file on disk
+  is not the downloaded script. A damaged leftover file on the server used to be
+  executed by the next command and could run the wrong action (an accidental
+  full uninstall on one server); the evidence is gone, so this closes the gap.
+- The release now also ships `scripts/deploy.sh` as a release asset, so the
+  installer can be downloaded from the release page when
+  `raw.githubusercontent.com` is unreachable or unreliable from the server.
+
+### How to update
+- On the server: `sudo pluglms-deploy self-update` (now refuses to install a
+  broken file), or re-install from the release asset:
+  `curl -fsSL https://raw.githubusercontent.com/MASolutionExpert/PlugLMS/main/scripts/deploy.sh -o /tmp/deploy.sh && bash -n /tmp/deploy.sh && sudo bash /tmp/deploy.sh install`.
+
 ## [0.2.1-alpha.7] — installer 2.3.3: uninstall command + hardened update
 
 ### Added

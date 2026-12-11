@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.3.3
+# pluglms-deploy-version: 2.3.4
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.3.3"
+SCRIPT_VERSION="2.3.4"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -1778,6 +1778,11 @@ cmd_self_update() {
   as_root cp "$tmp" "$SELF_PATH" || fail "Could not write ${SELF_PATH}."
   as_root chmod +x "$SELF_PATH"
   rm -f "$tmp"
+  # Leftover damage from a full disk once left a broken script here and an
+  # update then ran the wrong code; never trust the write without checking it.
+  if ! bash -n "$SELF_PATH" || [ "$(read_script_version_header "$SELF_PATH" 2>/dev/null || true)" != "$new_version" ]; then
+    fail "The script at ${SELF_PATH} failed verification after the update. Run the install one-liner instead."
+  fi
   install_global_command
   info "pluglms-deploy updated: ${cur_on_disk} -> ${new_version}"
 }
