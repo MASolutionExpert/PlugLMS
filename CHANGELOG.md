@@ -5,6 +5,26 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.6] — installer: unblock failed updates
+
+### Fixed
+- The installer no longer locks itself out after a failed update. It now
+  decides whether an update is pending by comparing the tag of the running
+  (or stopped) app container with the configured tag in `.env`, not by
+  reading `.env` alone. A server whose containers still run an older tag is
+  recognized as pending even when the API reports the newest release.
+- `update` no longer silently reports "Already on the newest release" while
+  the server actually runs the previous release because a previous pull
+  failed.
+- A failed `docker compose pull` now rolls `IMAGE_TAG` in `.env` back to the
+  tag that actually runs, so `.env` never claims a release the server does
+  not have and later updates are not blocked.
+- Image pulls now retry up to 3 times with a 20-second pause between
+  attempts, riding out stalls on large layers when pulling from ghcr.io. The
+  full pull output is written to the deploy log.
+- `status` and the update banner now also show the tag the server is
+  actually running, so drift is visible at a glance.
+
 ## [0.2.1-alpha.5] — staff/participants split + mobile header fix
 
 ### Added

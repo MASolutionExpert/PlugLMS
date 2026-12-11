@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.3.1
+# pluglms-deploy-version: 2.3.2
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.3.1"
+SCRIPT_VERSION="2.3.2"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -558,6 +558,19 @@ compose() {
   as_root docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
+# The image tag of the app container in any state (running or stopped), or an
+# empty string when the container does not exist. This is the truth about what
+# the server runs; the .env IMAGE_TAG can drift from it when a previous update
+# failed between the tag bump and the container swap.
+running_app_tag() {
+  local image
+  image="$(as_root docker ps -a --format '{{.Image}}' --filter 'name=pluglms-app-1' 2>/dev/null | head -n1 || true)"
+  case "$image" in
+    *:*) printf '%s' "${image##*:}" ;;
+    *) printf '' ;;
+  esac
+}
+
 wait_healthy() {
   local port="$1" tries="${2:-40}" i=1 url code=""
   url="http://127.0.0.1:${port}/api/health"
@@ -956,31 +969,71 @@ cmd_update() {
   write_compose_file "$INSTALL_DIR"
   log_line "update start (v${SCRIPT_VERSION})"
 
-  local current_tag latest_tag
+  local current_tag latest_tag target previous_tag running_tag pending
   current_tag="$(env_get "$ENV_FILE" "IMAGE_TAG")"
   current_tag="${current_tag:-latest}"
-  info "Current tag: ${current_tag}"
+  running_tag="$(running_app_tag)"
+  info "Current tag: ${current_tag} (running: ${running_tag:-none})"
 
   info "Looking up the newest release ..."
   latest_tag="$(fetch_latest_tag || true)"
-  if [ -z "$latest_tag" ]; then
-    warn "Could not reach the GitHub API. Keeping the current tag."
-  else
-    local target
+  pending=0
+  if [ -n "$latest_tag" ]; then
     target="$(strip_v "$latest_tag")"
     if version_gt "$target" "$current_tag" || [ "$current_tag" = "latest" ]; then
       info "Updating to ${target} ..."
+      previous_tag="$current_tag"
       env_set "$ENV_FILE" "IMAGE_TAG" "$target"
+      current_tag="$target"
+      pending=1
+    elif [ -n "$running_tag" ] && [ "$running_tag" != "$current_tag" ]; then
+      # A previous update bumped the tag but died before the containers moved
+      # (a failed or interrupted pull). Finish that pending update instead of
+      # reporting an up-to-date system that runs an older release.
+      warn "The running app is ${running_tag} but the configured tag is ${current_tag}; finishing the pending update ..."
+      previous_tag="$running_tag"
+      pending=1
     else
       info "Already on the newest release (${current_tag}). Nothing to update."
       return 0
     fi
+  else
+    warn "Could not reach the GitHub API. Keeping the current tag."
+    previous_tag="$current_tag"
+    pending=1
   fi
 
   make_backup "pre-update" || warn "Backup failed; continuing with the update."
 
   info "Pulling the new images (app, tools and db) ..."
-  run_silent "docker compose pull" compose pull db migrate app
+  # Docker keeps partially downloaded layers between attempts, so a retry
+  # resumes a stalled download instead of starting over. Connections to
+  # ghcr.io often stall mid-layer on slow routes; three attempts with a pause
+  # ride that out.
+  local pull_out pull_status attempt pull_ok=0
+  for attempt in 1 2 3; do
+    log_line "Running: docker compose pull (attempt ${attempt}/3)"
+    pull_out="$(compose pull db migrate app 2>&1)" && pull_status=0 || pull_status=$?
+    if [ -n "$pull_out" ]; then
+      printf '%s\n' "$(mask_text "$pull_out")" >> "$LOG_FILE" 2>/dev/null || true
+    fi
+    if [ "$pull_status" -eq 0 ]; then
+      pull_ok=1
+      break
+    fi
+    warn "docker compose pull failed (attempt ${attempt}/3)."
+    [ "$attempt" -lt 3 ] && sleep 20
+  done
+  if [ "$pull_ok" -ne 1 ]; then
+    # Restore the tag that actually runs, so .env never claims a release the
+    # server does not have and a later update is not locked out.
+    env_set "$ENV_FILE" "IMAGE_TAG" "$previous_tag"
+    err "The pull failed after 3 attempts. IMAGE_TAG was restored to ${previous_tag}; the running containers are untouched."
+    err "Re-run 'pluglms-deploy update' when the connection to ghcr.io is stable. Full output: ${LOG_FILE}"
+    log_line "update finished: pull failed"
+    return 1
+  fi
+
   info "Restarting with the new image ..."
   run_silent "docker compose up -d" compose up -d
 
@@ -1437,7 +1490,7 @@ cmd_status() {
   info "PlugLMS status"
   dim "  Install dir : ${INSTALL_DIR}"
   dim "  Config      : ${ENV_FILE}"
-  dim "  Image tag   : $(env_get "$ENV_FILE" "IMAGE_TAG")"
+  dim "  Image tag   : $(env_get "$ENV_FILE" "IMAGE_TAG") (running: $(running_app_tag))"
   dim "  Origin      : $(env_get "$ENV_FILE" "APP_ORIGIN")"
   echo ""
   compose ps
