@@ -1,7 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { makeAccessToken } from '@/lib/courses';
 import { joinLinkExpiry, joinLinkState } from '@/lib/join-token';
-import { displayPhone, isValidIranMobile, normalizeNationalId, normalizePhone } from '@/lib/shared';
+import { displayPhone, isValidIranMobile, isValidIranNationalId, normalizeNationalId, normalizePhone } from '@/lib/shared';
 
 /**
  * Course roster import — the single write path used by every enrollment flow: the single
@@ -49,8 +49,9 @@ export interface RosterOutcome {
 
 /**
  * Validate + normalize a batch of roster rows (pure, no database access).
- * Column contract: phone, national ID, full name. A national ID must pass the Iranian checksum
- * when present; the phone must be a valid Iranian mobile.
+ * Column contract: phone, national ID, full name. The phone must be a valid Iranian mobile. A
+ * national ID must pass the Iranian checksum when present; Excel drops the leading zeros of codes
+ * typed as numbers, so an 8–9 digit value is padded back to 10 first — the checksum then gates it.
  */
 export function normalizeRosterEntries(entries: RosterEntryInput[]): {
   rows: NormalizedRosterEntry[];
@@ -79,7 +80,7 @@ export function normalizeRosterEntries(entries: RosterEntryInput[]): {
     if (entry.nationalId && entry.nationalId.trim() !== '') {
       const digits = normalizeNationalId(entry.nationalId);
       nationalId = digits.padStart(10, '0');
-      if (nationalId.length !== 10) {
+      if (nationalId.length !== 10 || !isValidIranNationalId(nationalId)) {
         errors.push({ row, reason: 'کد ملی واردشده معتبر نیست' });
         return;
       }
