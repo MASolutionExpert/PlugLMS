@@ -76,6 +76,41 @@ lib() {
   [ "$status" -ne 0 ]
 }
 
+@test "version_gt ranks a release above its own prereleases (semver)" {
+  # 0.2.1 > 0.2.1-alpha.15: a server on the last prerelease updates to the
+  # stable of the same number (the update check must never call that
+  # state "already on the newest release").
+  run lib 'version_gt 0.2.1 0.2.1-alpha.15'
+  [ "$status" -eq 0 ]
+  run lib 'version_gt 0.2.1-alpha.15 0.2.1'
+  [ "$status" -ne 0 ]
+  run lib 'version_gt 0.2.1 v0.2.1-alpha.15'
+  [ "$status" -eq 0 ]
+  run lib 'version_gt 0.2.2-alpha.1 0.2.1'
+  [ "$status" -eq 0 ]
+  run lib 'version_gt 0.2.1 0.2.2-alpha.1'
+  [ "$status" -ne 0 ]
+  run lib 'version_gt 0.2.1 0.2.0'
+  [ "$status" -eq 0 ]
+  run lib 'version_gt 0.2.1 0.1.9'
+  [ "$status" -eq 0 ]
+  run lib 'version_gt 1.0.0-rc.2 1.0.0-beta.3'
+  [ "$status" -eq 0 ]
+  run lib 'version_gt 1.0.0-rc.2 1.0.0-rc.1'
+  [ "$status" -eq 0 ]
+  run lib 'version_gt 1.0.0-beta.3 1.0.0-rc.2'
+  [ "$status" -ne 0 ]
+}
+
+@test "fetch_latest_tag picks the semver-newest of the recent releases" {
+  stub='curl() { printf "%s" "[{""tag_name"":""v0.2.1""},{""tag_name"":""v0.2.1-alpha.15""},{""tag_name"":""v0.2.0""}]"; }'
+  out="$(lib "$stub; fetch_latest_tag")"
+  [ "$out" = "v0.2.1" ]
+  stub='curl() { printf "%s" "[{""tag_name"":""v0.2.2-alpha.1""},{""tag_name"":""v0.2.1""}]"; }'
+  out="$(lib "$stub; fetch_latest_tag")"
+  [ "$out" = "v0.2.2-alpha.1" ]
+}
+
 @test "write_env_file creates a complete .env with strong secrets" {
   d="$(mktemp -d)"
   lib "write_env_file '${d}'"

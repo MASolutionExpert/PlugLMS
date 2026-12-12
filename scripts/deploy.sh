@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.3.9
+# pluglms-deploy-version: 2.3.10
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.3.9"
+SCRIPT_VERSION="2.3.10"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -487,21 +487,72 @@ strip_v() {
 }
 
 # Read the newest release tag (prereleases included, drafts excluded).
+# GitHub orders /releases by creation date, which is not always version
+# order; take the last 10 and keep the semver-newest.
 fetch_latest_tag() {
-  local json tag
-  json="$(curl -fsSL --max-time 30 "https://api.github.com/repos/${REPO_SLUG}/releases?per_page=1")" || return 1
-  tag="$(printf '%s\n' "$json" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
-  [ -n "$tag" ] || return 1
-  printf '%s' "$tag"
+  local json tags tag best
+  json="$(curl -fsSL --max-time 30 "https://api.github.com/repos/${REPO_SLUG}/releases?per_page=10")" || return 1
+  tags="$(printf '%s\n' "$json" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p')"
+  [ -n "$tags" ] || return 1
+  best=""
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
+    if [ -z "$best" ] || version_gt "$(strip_v "$tag")" "$(strip_v "$best")"; then
+      best="$tag"
+    fi
+  done <<EOF
+$tags
+EOF
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
 }
 
-# Compare semantic-ish versions: returns 0 if $1 > $2.
+# Split a version into S_MAJ/S_MIN/S_PAT (numbers) and S_PRE (the prerelease
+# suffix, or empty); tolerates a leading "v" and missing parts.
+semver_split() {
+  local v="${1#v}" rest
+  rest="$v"
+  S_PRE=""
+  case "$v" in
+    *-*) rest="${v%%-*}"; S_PRE="${v#*-}" ;;
+  esac
+  local IFS=.
+  set -- $rest
+  S_MAJ="${1:-0}"; S_MIN="${2:-0}"; S_PAT="${3:-0}"
+  case "$S_MAJ" in ''|*[!0-9]*) S_MAJ=0 ;; esac
+  case "$S_MIN" in ''|*[!0-9]*) S_MIN=0 ;; esac
+  case "$S_PAT" in ''|*[!0-9]*) S_PAT=0 ;; esac
+}
+
+# Compare semantic versions: returns 0 if $1 > $2. Per semver a prerelease
+# sorts BEFORE its own release (0.2.1-alpha.15 < 0.2.1), so a server on the
+# last prerelease moves up to the stable of the same number. (The previous
+# `sort -V` based comparison ranked the prerelease above the release and
+# blocked that update with "Already on the newest release".)
 version_gt() {
   local a="$1" b="$2"
   [ "$a" != "$b" ] || return 1
-  local lower
-  lower="$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -1)"
-  [ "$lower" = "$b" ]
+  semver_split "$a"; local a_maj=$S_MAJ a_min=$S_MIN a_pat=$S_PAT a_pre=$S_PRE
+  semver_split "$b"; local b_maj=$S_MAJ b_min=$S_MIN b_pat=$S_PAT b_pre=$S_PRE
+  if [ "$a_maj" -ne "$b_maj" ]; then [ "$a_maj" -gt "$b_maj" ]; return; fi
+  if [ "$a_min" -ne "$b_min" ]; then [ "$a_min" -gt "$b_min" ]; return; fi
+  if [ "$a_pat" -ne "$b_pat" ]; then [ "$a_pat" -gt "$b_pat" ]; return; fi
+  # Same X.Y.Z: a release outranks any prerelease; two releases are equal.
+  if [ -z "$a_pre" ] || [ -z "$b_pre" ]; then
+    [ -z "$a_pre" ] && [ -n "$b_pre" ]
+    return
+  fi
+  # Both prereleases: rank alpha < beta < rc, then the trailing number.
+  local a_kind a_num b_kind b_num a_rank=9 b_rank=9
+  a_kind="${a_pre%%[.-]*}"; a_num="${a_pre##*[.-]}"
+  b_kind="${b_pre%%[.-]*}"; b_num="${b_pre##*[.-]}"
+  case "$a_kind" in alpha) a_rank=1 ;; beta) a_rank=2 ;; rc) a_rank=3 ;; esac
+  case "$b_kind" in alpha) b_rank=1 ;; beta) b_rank=2 ;; rc) b_rank=3 ;; esac
+  if [ "$a_rank" -ne "$b_rank" ]; then [ "$a_rank" -gt "$b_rank" ]; return; fi
+  case "$a_num" in ''|*[!0-9]*) a_num=0 ;; esac
+  case "$b_num" in ''|*[!0-9]*) b_num=0 ;; esac
+  if [ "$a_num" -ne "$b_num" ]; then [ "$a_num" -gt "$b_num" ]; return; fi
+  return 1
 }
 
 # Read the version marker on line 2 of a deploy script.
@@ -2197,7 +2248,14 @@ menu() {
   fi
   while true; do
     echo ""
-    printf '%b\n' "${C_BOLD}PlugLMS deploy v${SCRIPT_VERSION}${C_RESET}"
+    local installed_tag="" running_tag=""
+    installed_tag="$(env_get "$ENV_FILE" "IMAGE_TAG" 2>/dev/null || true)"
+    running_tag="$(running_app_tag 2>/dev/null || true)"
+    if [ -n "$installed_tag" ]; then
+      printf '%b\n' "${C_BOLD}PlugLMS deploy v${SCRIPT_VERSION} · installed PlugLMS ${installed_tag} (running: ${running_tag:-unknown})${C_RESET}"
+    else
+      printf '%b\n' "${C_BOLD}PlugLMS deploy v${SCRIPT_VERSION}${C_RESET}"
+    fi
     echo " 1) Install PlugLMS"
     echo " 2) Update PlugLMS"
     echo " 3) Status"

@@ -5,6 +5,28 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.2-alpha.1] — pluglms-deploy 2.3.10: semver-correct update check, menu shows installed version
+
+### Fixed
+- `pluglms-deploy update` no longer reports "Already on the newest release"
+  on a server that runs the last prerelease after the stable of the same
+  number was published (seen as 0.2.1-alpha.15 staying put while 0.2.1 was
+  the newest release). The old comparison ranked tags with `sort -V`, which
+  sorts `0.2.1-alpha.15` above `0.2.1`; the new `version_gt` follows semver,
+  where a prerelease sorts before its own release. `fetch_latest_tag` now
+  picks the semver-newest of the last 10 releases instead of trusting the
+  API's creation order.
+
+### Added
+- The interactive menu header shows the installed PlugLMS version and the
+  tag the app container runs, next to the deploy-script version:
+  `PlugLMS deploy v2.3.10 · installed PlugLMS 0.2.1 (running: 0.2.1)`.
+
+### Tests
+- New bats tests: the semver ranking (release > its own prereleases, kind
+  ranks alpha < beta < rc, numeric suffixes, leading `v`) and
+  `fetch_latest_tag` picking the semver-newest tag from a stubbed API list.
+
 ## [0.2.1] — Stable
 
 Stable roll-up of the whole 0.2.1 line: it summarizes every change from
