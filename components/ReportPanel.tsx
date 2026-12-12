@@ -1,27 +1,22 @@
 'use client';
 
+/**
+ * The report tab of the course page — the aggregate overview only.
+ *
+ * The per-participant detail (who attended, who scored what) lives in the «حضور غیاب» and
+ * «نمرات» tabs, so this panel asks the API for the overview mode (`overview=1`) and never
+ * renders a participant table. Three ring charts carry the headline numbers; the counters and
+ * the course/exam facts sit below them.
+ */
+
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Descriptions, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Card, Col, Descriptions, Progress, Row, Space, Tag, Typography, message } from 'antd';
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '@/lib/api-client';
 import { can } from '@/lib/session';
 
-const { Text } = Typography;
-
-interface ReportRow {
-  userId: number;
-  fullName: string;
-  phone: string;
-  attended: boolean;
-  joinedAt: string | null;
-  joinSource: string | null;
-  joinCount: number;
-  examTaken: boolean;
-  awarded: number | null;
-  total: number | null;
-  percentage: number | null;
-}
+const { Text, Title } = Typography;
 
 interface CourseReport {
   course: {
@@ -31,6 +26,7 @@ interface CourseReport {
     startsAt: string | null;
     endsAt: string | null;
     participantCount: number;
+    maxParticipants: number;
   };
   exam: {
     exists: boolean;
@@ -47,87 +43,87 @@ interface CourseReport {
     averageScore: number;
     averagePercentage: number;
   };
-  rows: ReportRow[];
-  /** The cursor of the next page of participants; null when this is the last page. */
-  nextCursor: number | null;
 }
 
 function apiErrorMessage(error: unknown, fallback: string): string {
   return (error as { response?: { data?: { error?: string } } })?.response?.data?.error || fallback;
 }
 
+/** Green when a rate is healthy, orange in the middle, red when it needs attention. */
+function rateColor(rate: number): string {
+  if (rate >= 75) return '#1a7f37';
+  if (rate >= 50) return '#d48806';
+  return '#cf1322';
+}
+
+function RingChart({ percent, label, value }: { percent: number; label: string; value: string }) {
+  return (
+    <div style={{ textAlign: 'center' }}>
+      <Progress
+        type="circle"
+        percent={percent}
+        size={128}
+        strokeColor={rateColor(percent)}
+        format={() => (
+          <span>
+            <span style={{ fontSize: 20, fontWeight: 600 }}>{percent}%</span>
+          </span>
+        )}
+      />
+      <div style={{ marginTop: 8 }}>
+        <Text strong>{label}</Text>
+        <div>
+          <Text type="secondary" style={{ fontSize: 12 }}>{value}</Text>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const STATUS_LABEL: Record<string, { text: string; color: string }> = {
+  draft: { text: 'پیش‌نویس', color: 'default' },
+  active: { text: 'فعال', color: 'green' },
+  archived: { text: 'بایگانی', color: 'orange' },
+  scheduled: { text: 'زمان‌بندی‌شده', color: 'blue' },
+  open: { text: 'فعال', color: 'green' },
+};
+
+function StatusTag({ value }: { value: string | null }) {
+  if (!value) return <Tag>—</Tag>;
+  const label = STATUS_LABEL[value] ?? { text: value, color: 'default' };
+  return <Tag color={label.color}>{label.text}</Tag>;
+}
+
+const fmt = (value: string | null) => (value ? dayjs(value).format('YYYY/MM/DD HH:mm') : '—');
+
 export default function ReportPanel({ courseId }: { courseId: string }) {
   const [report, setReport] = useState<CourseReport | null>(null);
   const [loading, setLoading] = useState(false);
-  // Server-side pagination: the cursor of every visited page, so "previous" can walk back.
-  const [cursorStack, setCursorStack] = useState<Array<number | null>>([null]);
-  const cursor = cursorStack[cursorStack.length - 1] ?? null;
 
-  const load = useCallback(
-    async (target: number | null) => {
-      setLoading(true);
-      try {
-        const query = target === null ? '' : `?cursor=${target}`;
-        const { data } = await api.get<{ item: CourseReport }>(
-          `/api/courses/${courseId}/report${query}`,
-        );
-        setReport(data.item);
-      } catch (error) {
-        const status = (error as { response?: { status?: number } })?.response?.status;
-        if (status !== 404) message.error(apiErrorMessage(error, 'بارگذاری گزارش ناموفق بود'));
-        setReport(null);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [courseId],
-  );
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get<{ item: CourseReport }>(
+        `/api/courses/${courseId}/report?overview=1`,
+      );
+      setReport(data.item);
+    } catch (error) {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (status !== 404) message.error(apiErrorMessage(error, 'بارگذاری گزارش ناموفق بود'));
+      setReport(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [courseId]);
 
   useEffect(() => {
-    void load(null);
+    void load();
   }, [load]);
 
-  const nextPage = () => {
-    if (!report || report.nextCursor === null) return;
-    setCursorStack([...cursorStack, report.nextCursor]);
-    void load(report.nextCursor);
-  };
-
-  const prevPage = () => {
-    if (cursorStack.length <= 1) return;
-    const stack = cursorStack.slice(0, -1);
-    setCursorStack(stack);
-    void load(stack[stack.length - 1] ?? null);
-  };
-
   const exportReport = (format: 'csv' | 'xlsx') => {
-    // Browser handles the download natively with the token it already holds.
+    // The export always carries the full detail, regardless of the overview mode on screen.
     window.location.href = `/api/courses/${courseId}/report/export?format=${format}`;
   };
-
-  const columns = [
-    { title: '#', dataIndex: 'userId', width: 56 },
-    { title: 'نام', dataIndex: 'fullName' },
-    { title: 'شماره موبایل', dataIndex: 'phone', render: (phone: string) => <span dir="ltr">{phone}</span> },
-    {
-      title: 'حضور',
-      dataIndex: 'attended',
-      width: 110,
-      render: (attended: boolean) =>
-        attended ? <Tag color="green">حاضر</Tag> : <Tag color="red">غایب</Tag>,
-    },
-    {
-      title: 'زمان ورود',
-      dataIndex: 'joinedAt',
-      render: (value: string | null) => (value ? dayjs(value).format('YYYY/MM/DD HH:mm') : '—'),
-    },
-    {
-      title: 'امتیاز آزمون',
-      key: 'score',
-      render: (_: unknown, row: ReportRow) =>
-        row.examTaken ? `${row.awarded} از ${row.total} (${row.percentage}%)` : '—',
-    },
-  ];
 
   if (loading && !report) {
     return <Card loading style={{ marginBottom: 16 }} />;
@@ -141,11 +137,17 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
     );
   }
 
+  const { summary, course, exam } = report;
+  // The share of the enrolled participants who took the exam at all.
+  const examParticipation = summary.participants > 0
+    ? Math.round((summary.gradedCount / summary.participants) * 10000) / 100
+    : 0;
+
   return (
-    <Card title="گزارش حضور و امتیاز" style={{ marginBottom: 16 }}>
+    <Card title="گزارش کلی دوره" style={{ marginBottom: 16 }}>
       <Space direction="vertical" style={{ width: '100%' }} size="middle">
         <div className="toolbar toolbar-between" style={{ marginBottom: 0 }}>
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load(cursor)}>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
             به‌روزرسانی
           </Button>
           {can('reports.export') ? (
@@ -159,51 +161,87 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
             </div>
           ) : null}
         </div>
+
+        <Row gutter={[24, 24]} justify="center" style={{ padding: '16px 0' }}>
+          <Col xs={24} sm={8} style={{ textAlign: 'center' }}>
+            <RingChart
+              percent={summary.attendanceRate}
+              label="نرخ حضور"
+              value={`${summary.attended} از ${summary.participants} شرکت‌کننده`}
+            />
+          </Col>
+          <Col xs={24} sm={8} style={{ textAlign: 'center' }}>
+            <RingChart
+              percent={examParticipation}
+              label="شرکت در آزمون"
+              value={exam.exists ? `${summary.gradedCount} از ${summary.participants} شرکت‌کننده` : 'آزمونی تعریف نشده'}
+            />
+          </Col>
+          <Col xs={24} sm={8} style={{ textAlign: 'center' }}>
+            <RingChart
+              percent={summary.averagePercentage}
+              label="میانگین نمره آزمون"
+              value={
+                exam.exists
+                  ? `${summary.averageScore} از ${exam.maximumScore ?? 0} امتیاز`
+                  : 'آزمونی تعریف نشده'
+              }
+            />
+          </Col>
+        </Row>
+
+        <Row gutter={[16, 16]}>
+          <Col xs={12} sm={6}>
+            <Card size="small" styles={{ body: { padding: '12px 16px' } }}>
+              <Text type="secondary">حاضر</Text>
+              <Title level={4} style={{ margin: 0, color: '#1a7f37' }}>{summary.attended}</Title>
+            </Card>
+          </Col>
+          <Col xs={12} sm={6}>
+            <Card size="small" styles={{ body: { padding: '12px 16px' } }}>
+              <Text type="secondary">غایب</Text>
+              <Title level={4} style={{ margin: 0, color: '#cf1322' }}>{summary.absent}</Title>
+            </Card>
+          </Col>
+          <Col xs={12} sm={6}>
+            <Card size="small" styles={{ body: { padding: '12px 16px' } }}>
+              <Text type="secondary">ظرفیت دوره</Text>
+              <Title level={4} style={{ margin: 0 }}>
+                {course.participantCount}
+                <Text type="secondary" style={{ fontSize: 14 }}> از {course.maxParticipants}</Text>
+              </Title>
+            </Card>
+          </Col>
+          <Col xs={12} sm={6}>
+            <Card size="small" styles={{ body: { padding: '12px 16px' } }}>
+              <Text type="secondary">شرکت‌کننده در آزمون</Text>
+              <Title level={4} style={{ margin: 0 }}>{summary.gradedCount}</Title>
+            </Card>
+          </Col>
+        </Row>
+
         <Descriptions column={{ xs: 1, sm: 2, lg: 3 }} size="small" bordered>
-          <Descriptions.Item label="شرکت‌کنندگان">{report.summary.participants}</Descriptions.Item>
-          <Descriptions.Item label="حاضر">
-            <Tag color="green">{report.summary.attended}</Tag>
+          <Descriptions.Item label="دوره">{course.title}</Descriptions.Item>
+          <Descriptions.Item label="وضعیت دوره">
+            <StatusTag value={course.status} />
           </Descriptions.Item>
-          <Descriptions.Item label="غایب">
-            <Tag color="red">{report.summary.absent}</Tag>
+          <Descriptions.Item label="بازه برگزاری">
+            {fmt(course.startsAt)} — {fmt(course.endsAt)}
           </Descriptions.Item>
-          <Descriptions.Item label="نرخ حضور">{report.summary.attendanceRate}٪</Descriptions.Item>
-          <Descriptions.Item label="شرکت‌کننده در آزمون">{report.summary.gradedCount}</Descriptions.Item>
-          <Descriptions.Item label="میانگین امتیاز">{report.summary.averageScore}</Descriptions.Item>
-          <Descriptions.Item label="میانگین درصد">{report.summary.averagePercentage}٪</Descriptions.Item>
+          <Descriptions.Item label="آزمون">
+            {exam.exists ? exam.title : <Text type="secondary">آزمونی تعریف نشده است</Text>}
+          </Descriptions.Item>
+          <Descriptions.Item label="وضعیت آزمون">
+            {exam.exists ? <StatusTag value={exam.status} /> : '—'}
+          </Descriptions.Item>
+          <Descriptions.Item label="حداکثر امتیاز آزمون">
+            {exam.exists ? exam.maximumScore : '—'}
+          </Descriptions.Item>
         </Descriptions>
 
-        {report.rows.length === 0 ? (
-          <Alert type="info" showIcon message="هنوز شرکت‌کننده‌ای در این دوره ثبت نشده است." />
-        ) : (
-          <Table
-            rowKey="userId"
-            columns={columns}
-            dataSource={report.rows}
-            pagination={false}
-            scroll={{ x: 'max-content' }}
-          />
-        )}
-
-        <Space wrap>
-          <Button onClick={prevPage} disabled={cursorStack.length <= 1} loading={loading}>
-            صفحه قبلی
-          </Button>
-          <Button onClick={nextPage} disabled={report.nextCursor === null} loading={loading}>
-            صفحه بعدی
-          </Button>
-          <Text type="secondary">
-            {report.rows.length > 0
-              ? `${report.rows.length} شرکت‌کننده در این صفحه`
-              : 'شرکت‌کننده‌ای در این صفحه نیست'}
-            {' — '}
-            مجموع {report.summary.participants} شرکت‌کننده
-          </Text>
-        </Space>
-
         <Text type="secondary">
-          حضور از طریق رویداد واقعی ورود به وبینار ثبت می‌شود؛ شرکت‌کننده‌ای که وارد نشده باشد در فهرست
-          «غایب» است.
+          جزئیات هر شرکت‌کننده (حضور و نمره) در تب‌های «حضور غیاب» و «نمرات» موجود است. حضور از طریق
+          رویداد واقعی ورود به وبینار ثبت می‌شود.
         </Text>
       </Space>
     </Card>

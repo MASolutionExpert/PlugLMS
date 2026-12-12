@@ -1,7 +1,8 @@
 /**
- * The exam view is paged server-side: the questions, the archived questions and the attempts are
- * three independent lists, each with its own cursor. The counters always describe the whole exam,
- * so the page metadata is pinned here.
+ * The exam view is paged server-side: the questions and the archived questions are two
+ * independent lists, each with its own cursor. The attempt statistics are aggregate-only
+ * (counters and averages, no per-participant rows), and the counters always describe the whole
+ * exam, so the aggregate shape is pinned here.
  */
 
 jest.mock('./prisma', () => ({
@@ -10,7 +11,7 @@ jest.mock('./prisma', () => ({
   prisma: {
     exam: { findUnique: jest.fn() },
     examQuestion: { findMany: jest.fn(), count: jest.fn() },
-    examAttempt: { count: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
+    examAttempt: { count: jest.fn(), findFirst: jest.fn(), groupBy: jest.fn() },
     examAttemptAnswer: { groupBy: jest.fn() },
   },
 }));
@@ -28,7 +29,7 @@ const mockQuestionFindMany = prisma.examQuestion.findMany as unknown as jest.Moc
 const mockQuestionCount = prisma.examQuestion.count as unknown as jest.Mock;
 const mockAttemptCount = prisma.examAttempt.count as unknown as jest.Mock;
 const mockAttemptFindFirst = prisma.examAttempt.findFirst as unknown as jest.Mock;
-const mockAttemptFindMany = prisma.examAttempt.findMany as unknown as jest.Mock;
+const mockAttemptGroupBy = prisma.examAttempt.groupBy as unknown as jest.Mock;
 const mockAnswerGroupBy = prisma.examAttemptAnswer.groupBy as unknown as jest.Mock;
 
 function question(id: number, position: number, archivedAt: string | null) {
@@ -48,41 +49,7 @@ function question(id: number, position: number, archivedAt: string | null) {
 const activeQuestions = [question(1, 0, null), question(2, 1, null), question(3, 2, null)];
 const archivedQuestions = [question(11, 0, '2026-01-01T00:00:00.000Z'), question(12, 1, '2026-01-02T00:00:00.000Z')];
 
-const attempts = [
-  {
-    id: 30,
-    userId: 2,
-    attemptNumber: 1,
-    status: 'graded',
-    awarded: 80,
-    total: 100,
-    startedAt: new Date('2026-03-02T09:00:00.000Z'),
-    submittedAt: new Date('2026-03-02T10:00:00.000Z'),
-    user: { fullName: 'Ali' },
-  },
-  {
-    id: 20,
-    userId: 3,
-    attemptNumber: 2,
-    status: 'graded',
-    awarded: 60,
-    total: 100,
-    startedAt: new Date('2026-03-01T09:00:00.000Z'),
-    submittedAt: new Date('2026-03-01T10:00:00.000Z'),
-    user: { fullName: 'Sara' },
-  },
-  {
-    id: 10,
-    userId: 4,
-    attemptNumber: 1,
-    status: 'in_progress',
-    awarded: null,
-    total: null,
-    startedAt: new Date('2026-03-03T09:00:00.000Z'),
-    submittedAt: null,
-    user: { fullName: 'Reza' },
-  },
-];
+const latestGradedSubmittedAt = new Date('2026-03-02T10:00:00.000Z');
 
 beforeEach(() => {
   mockExamFindUnique.mockReset();
@@ -90,7 +57,7 @@ beforeEach(() => {
   mockQuestionCount.mockReset();
   mockAttemptCount.mockReset();
   mockAttemptFindFirst.mockReset();
-  mockAttemptFindMany.mockReset();
+  mockAttemptGroupBy.mockReset();
   mockAnswerGroupBy.mockReset();
 
   // No question carries a stored answer unless a test says otherwise.
@@ -123,17 +90,24 @@ beforeEach(() => {
     Promise.resolve(args.where.archivedAt === null ? activeQuestions.length : archivedQuestions.length),
   );
 
-  mockAttemptCount.mockImplementation((args: { where: { status?: string } }) =>
-    Promise.resolve(args.where.status === 'graded' ? 2 : attempts.length),
-  );
-  mockAttemptFindFirst.mockResolvedValue({ awarded: 80 });
-  mockAttemptFindMany.mockImplementation(
-    (args: { take?: number; cursor?: { id?: number } }) => {
-      const cursorId = args.cursor?.id ?? Number.MAX_SAFE_INTEGER;
-      const take = args.take ?? attempts.length;
-      return Promise.resolve(attempts.filter((row) => row.id < cursorId).slice(0, take));
-    },
-  );
+  // Three attempts: two graded (80/100 and 60/100), one still in progress.
+  mockAttemptCount.mockImplementation((args: { where: { status?: string } }) => {
+    if (args.where.status === 'graded') return Promise.resolve(2);
+    if (args.where.status === 'in_progress') return Promise.resolve(1);
+    return Promise.resolve(3);
+  });
+  mockAttemptFindFirst.mockResolvedValue({ submittedAt: latestGradedSubmittedAt });
+  mockAttemptGroupBy.mockImplementation((args: { by: string[] }) => {
+    if (args.by.length === 1 && args.by[0] === 'userId') {
+      // Three distinct participants hold the three attempts.
+      return Promise.resolve([{ userId: 2 }, { userId: 3 }, { userId: 4 }]);
+    }
+    // by: ['awarded', 'total'] — the score pairs of the graded attempts with their counts.
+    return Promise.resolve([
+      { awarded: 80, total: 100, _count: { _all: 1 } },
+      { awarded: 60, total: 100, _count: { _all: 1 } },
+    ]);
+  });
 });
 
 describe('parseExamViewOptions', () => {
@@ -147,8 +121,6 @@ describe('parseExamViewOptions', () => {
         questionsLimit: EXAM_PAGE_DEFAULT,
         archivedCursor: null,
         archivedLimit: EXAM_PAGE_DEFAULT,
-        attemptsCursor: null,
-        attemptsLimit: EXAM_PAGE_DEFAULT,
       },
     });
   });
@@ -158,7 +130,7 @@ describe('parseExamViewOptions', () => {
       questionsCursor: '5',
       questionsLimit: '20',
       archivedCursor: '7',
-      attemptsLimit: '10',
+      archivedLimit: '10',
     });
 
     const result = parseExamViewOptions(params);
@@ -168,8 +140,7 @@ describe('parseExamViewOptions', () => {
     expect(result.options.questionsCursor).toBe(5);
     expect(result.options.questionsLimit).toBe(20);
     expect(result.options.archivedCursor).toBe(7);
-    expect(result.options.attemptsCursor).toBeNull();
-    expect(result.options.attemptsLimit).toBe(10);
+    expect(result.options.archivedLimit).toBe(10);
   });
 
   it('caps the limit at the maximum page size', () => {
@@ -181,7 +152,7 @@ describe('parseExamViewOptions', () => {
   });
 
   it('rejects a cursor that is not a positive integer', () => {
-    const result = parseExamViewOptions(new URLSearchParams({ attemptsCursor: '-3' }));
+    const result = parseExamViewOptions(new URLSearchParams({ archivedCursor: '-3' }));
 
     expect(result).toEqual({ ok: false, message: 'پارامتر صفحه نامعتبر است' });
   });
@@ -203,10 +174,9 @@ describe('getExamView', () => {
   });
 
   it('asks the database for one row more than the page', async () => {
-    await getExamView(5, { questionsLimit: 2, attemptsLimit: 2 });
+    await getExamView(5, { questionsLimit: 2 });
 
     expect(mockQuestionFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 3 }));
-    expect(mockAttemptFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 3 }));
   });
 
   it('pages the archived questions with their own cursor', async () => {
@@ -217,32 +187,54 @@ describe('getExamView', () => {
     expect(view?.archivedQuestionsPage.nextCursor).toBe(0);
   });
 
-  it('reports the attempts of the page with their own denominator', async () => {
-    const view = await getExamView(5, { attemptsLimit: 3 });
+  it('reports the attempt statistics as aggregates only', async () => {
+    const view = await getExamView(5);
 
-    expect(view?.attempts.total).toBe(attempts.length);
-    expect(view?.attempts.graded).toBe(2);
-    expect(view?.attempts.latestAwarded).toBe(80);
-    expect(view?.attemptsPage.total).toBe(attempts.length);
-    expect(view?.attemptsPage.nextCursor).toBeNull();
-
-    const [graded, , inProgress] = view?.attemptRows ?? [];
-    expect(graded?.fullName).toBe('Ali');
-    expect(graded?.awarded).toBe(80);
-    expect(graded?.total).toBe(100);
-    expect(graded?.percentage).toBe(80);
-    expect(inProgress?.awarded).toBeNull();
-    expect(inProgress?.percentage).toBeNull();
+    expect(view?.attempts).toEqual({
+      total: 3,
+      graded: 2,
+      inProgress: 1,
+      participants: 3,
+      averageAwarded: 70,
+      averagePercentage: 70,
+      latestSubmittedAt: latestGradedSubmittedAt.toISOString(),
+    });
+    // No per-participant rows: the names and individual scores live in the grades register.
+    expect(view).not.toHaveProperty('attemptRows');
+    expect(view).not.toHaveProperty('attemptsPage');
   });
 
-  it('continues the attempt list after the cursor', async () => {
-    const view = await getExamView(5, { attemptsCursor: 30, attemptsLimit: 1 });
+  it('weights the averages by the count of each score pair', async () => {
+    mockAttemptGroupBy.mockImplementation((args: { by: string[] }) => {
+      if (args.by.length === 1) return Promise.resolve([{ userId: 2 }, { userId: 3 }]);
+      // Two attempts at 40/100 and one at 100/100: the mean is (40+40+100)/3 = 60, not 70.
+      return Promise.resolve([
+        { awarded: 40, total: 100, _count: { _all: 2 } },
+        { awarded: 100, total: 100, _count: { _all: 1 } },
+      ]);
+    });
 
-    expect(mockAttemptFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ cursor: { id: 30 }, skip: 1 }),
-    );
-    expect(view?.attemptRows.map((row) => row.attemptId)).toEqual([20]);
-    expect(view?.attemptsPage.nextCursor).toBe(20);
+    const view = await getExamView(5);
+
+    expect(view?.attempts.averageAwarded).toBe(60);
+    expect(view?.attempts.averagePercentage).toBe(60);
+    expect(view?.attempts.participants).toBe(2);
+  });
+
+  it('answers zero averages when nothing is graded yet', async () => {
+    mockAttemptCount.mockResolvedValue(0);
+    mockAttemptGroupBy.mockResolvedValue([]);
+    mockAttemptFindFirst.mockResolvedValue(null);
+
+    const view = await getExamView(5);
+
+    expect(view?.attempts).toMatchObject({
+      total: 0,
+      graded: 0,
+      averageAwarded: 0,
+      averagePercentage: 0,
+      latestSubmittedAt: null,
+    });
   });
 
   it('exposes the answer key and marks the questions that already carry a submitted answer', async () => {

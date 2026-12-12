@@ -10,7 +10,7 @@
  */
 
 import { Prisma } from '@prisma/client';
-import { prisma, isRecordNotFoundError } from './prisma';
+import { prisma } from './prisma';
 import {
   type ExamQuestionType,
   type SubmittedAnswer,
@@ -64,19 +64,25 @@ export interface ExamPageInfo {
   nextCursor: number | null;
 }
 
-/** One attempt of the exam, as the examiner sees it. */
-export interface ExamAttemptSummary {
-  attemptId: number;
-  userId: number;
-  fullName: string;
-  attemptNumber: number;
-  status: string;
-  awarded: number | null;
-  /** The denominator the attempt was graded against. */
-  total: number | null;
-  percentage: number | null;
-  startedAt: string;
-  submittedAt: string | null;
+/**
+ * Aggregate status of the exam's attempts, as the examiner's exam tab shows it: counters and
+ * averages only — no per-participant rows. The per-person detail (who scored what) lives in the
+ * «نمرات» tab, so this view never carries names or individual scores.
+ */
+export interface ExamAttemptStats {
+  /** Every attempt ever started (in progress, submitted and graded). */
+  total: number;
+  graded: number;
+  /** Attempts that were started but not submitted yet. */
+  inProgress: number;
+  /** Distinct participants with at least one attempt. */
+  participants: number;
+  /** Mean percentage over the graded attempts (0 when none); denominator per attempt. */
+  averagePercentage: number;
+  /** Mean awarded points over the graded attempts (0 when none). */
+  averageAwarded: number;
+  /** When the newest graded attempt was submitted (null when none). */
+  latestSubmittedAt: string | null;
 }
 
 export interface ExamView {
@@ -93,13 +99,10 @@ export interface ExamView {
   questions: ExamQuestionView[];
   /** The questions that were archived (soft-deleted); kept for the attempts that already saw them. */
   archivedQuestions: ExamQuestionView[];
+  /** The attempt counters and averages of the whole exam. */
+  attempts: ExamAttemptStats;
   questionsPage: ExamPageInfo;
   archivedQuestionsPage: ExamPageInfo;
-  /** The attempt counters of the whole exam. */
-  attempts: { total: number; graded: number; latestAwarded: number | null };
-  /** The attempts of the exam (one page). */
-  attemptRows: ExamAttemptSummary[];
-  attemptsPage: ExamPageInfo;
 }
 
 export interface ExamAttemptView {
@@ -233,15 +236,13 @@ export interface ExamViewOptions {
   questionsLimit: number;
   archivedCursor: number | null;
   archivedLimit: number;
-  attemptsCursor: number | null;
-  attemptsLimit: number;
 }
 
 /**
  * Read the page options of the exam view from the query string.
  *
- * The parameters are `questionsCursor`/`questionsLimit`, `archivedCursor`/`archivedLimit` and
- * `attemptsCursor`/`attemptsLimit`. A cursor must be a positive integer; the limit falls back to
+ * The parameters are `questionsCursor`/`questionsLimit` and `archivedCursor`/`archivedLimit`.
+ * A cursor must be a positive integer; the limit falls back to
  * the default when it is unusable and is capped at {@link EXAM_PAGE_MAX}.
  */
 export function parseExamViewOptions(
@@ -265,8 +266,6 @@ export function parseExamViewOptions(
   if (!questions.ok) return { ok: false, message: questions.message };
   const archived = read('archived');
   if (!archived.ok) return { ok: false, message: archived.message };
-  const attempts = read('attempts');
-  if (!attempts.ok) return { ok: false, message: attempts.message };
 
   return {
     ok: true,
@@ -275,8 +274,6 @@ export function parseExamViewOptions(
       questionsLimit: questions.limit,
       archivedCursor: archived.cursor,
       archivedLimit: archived.limit,
-      attemptsCursor: attempts.cursor,
-      attemptsLimit: attempts.limit,
     },
   };
 }
@@ -284,8 +281,8 @@ export function parseExamViewOptions(
 /**
  * Load the exam for a course with everything the examiner UI needs.
  *
- * The questions and the attempts are paged: the view never loads every question and every attempt
- * of the exam into the process. The counters (`attempts`) and the question totals always describe
+ * The questions are paged: the view never loads every question of the exam into the process. The
+ * counters (`attempts`) and the question totals always describe
  * the whole exam, not the current page.
  */
 export async function getExamView(
@@ -295,15 +292,11 @@ export async function getExamView(
     questionsLimit = EXAM_PAGE_DEFAULT,
     archivedCursor = null,
     archivedLimit = EXAM_PAGE_DEFAULT,
-    attemptsCursor = null,
-    attemptsLimit = EXAM_PAGE_DEFAULT,
   }: {
     questionsCursor?: number | null;
     questionsLimit?: number;
     archivedCursor?: number | null;
     archivedLimit?: number;
-    attemptsCursor?: number | null;
-    attemptsLimit?: number;
   } = {},
 ): Promise<ExamView | null> {
   const exam = await prisma.exam.findUnique({ where: { courseId } });
@@ -311,7 +304,6 @@ export async function getExamView(
 
   const questionPageSize = clampPageSize(questionsLimit);
   const archivedPageSize = clampPageSize(archivedLimit);
-  const attemptPageSize = clampPageSize(attemptsLimit);
 
   // The questions of this exam, in display order. The position is unique per exam, so the cursor is
   // a plain keyset cursor.
@@ -337,54 +329,52 @@ export async function getExamView(
     include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
   });
 
-  // The counters of the whole exam, computed by the database.
-  const [questionTotal, archivedTotal, attemptTotal, gradedTotal, latestGraded] = await Promise.all([
+  // The counters of the whole exam, computed by the database. The attempt statistics stay
+  // aggregate-only (counters and averages); who scored what is the «نمرات» tab's job, so no
+  // per-participant rows are loaded here.
+  const [questionTotal, archivedTotal, attemptTotal, gradedTotal, inProgressTotal, attemptUserRows, gradedPairs, latestGraded] = await Promise.all([
     prisma.examQuestion.count({ where: { examId: exam.id, archivedAt: null } }),
     prisma.examQuestion.count({ where: { examId: exam.id, archivedAt: { not: null } } }),
     prisma.examAttempt.count({ where: { examId: exam.id } }),
     prisma.examAttempt.count({ where: { examId: exam.id, status: 'graded' } }),
-    // Most recently submitted first, so "latest awarded" is well-defined (charter: no arbitrary order).
+    prisma.examAttempt.count({ where: { examId: exam.id, status: 'in_progress' } }),
+    // One row per participant who has at least one attempt → the distinct-participant count.
+    prisma.examAttempt.groupBy({ by: ['userId'], where: { examId: exam.id } }),
+    // Score pairs with their counts: the averages are computed from these, with each attempt
+    // graded against its own denominator (the stored `total` may predate a maximumScore change).
+    prisma.examAttempt.groupBy({
+      by: ['awarded', 'total'],
+      where: { examId: exam.id, status: 'graded' },
+      _count: { _all: true },
+    }),
     prisma.examAttempt.findFirst({
       where: { examId: exam.id, status: 'graded' },
       orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }],
-      select: { awarded: true },
+      select: { submittedAt: true },
     }),
   ]);
 
-  // The page of attempts.
-  const attemptSelect = {
-    id: true,
-    userId: true,
-    attemptNumber: true,
-    status: true,
-    awarded: true,
-    total: true,
-    startedAt: true,
-    submittedAt: true,
-    user: { select: { fullName: true } },
-  } as const;
-
-  let attemptRows: Prisma.ExamAttemptGetPayload<{ select: typeof attemptSelect }>[];
-  try {
-    attemptRows = await prisma.examAttempt.findMany({
-      where: { examId: exam.id },
-      orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }],
-      take: attemptPageSize + 1,
-      ...(attemptsCursor ? { cursor: { id: attemptsCursor }, skip: 1 } : {}),
-      select: attemptSelect,
-    });
-  } catch (error) {
-    // The cursor row was removed in the meantime: answer with an empty page instead of an error.
-    if (isRecordNotFoundError(error)) attemptRows = [];
-    else throw error;
+  // Weighted averages over the graded attempts (count-weighted score pairs).
+  const gradedCountSum = gradedPairs.reduce((sum, pair) => sum + pair._count._all, 0);
+  let averageAwarded = 0;
+  let averagePercentage = 0;
+  if (gradedCountSum > 0) {
+    let awardedSum = 0;
+    let percentageSum = 0;
+    for (const pair of gradedPairs) {
+      const count = pair._count._all;
+      const denominator = attemptDenominator(pair.total, exam.maximumScore);
+      awardedSum += (pair.awarded ?? 0) * count;
+      percentageSum += (examPercentage(pair.awarded, denominator) ?? 0) * count;
+    }
+    averageAwarded = Math.round((awardedSum / gradedCountSum) * 100) / 100;
+    averagePercentage = Math.round((percentageSum / gradedCountSum) * 100) / 100;
   }
 
   const hasMoreQuestions = questionRows.length > questionPageSize;
   const questions = hasMoreQuestions ? questionRows.slice(0, questionPageSize) : questionRows;
   const hasMoreArchived = archivedRows.length > archivedPageSize;
   const archived = hasMoreArchived ? archivedRows.slice(0, archivedPageSize) : archivedRows;
-  const hasMoreAttempts = attemptRows.length > attemptPageSize;
-  const attempts = hasMoreAttempts ? attemptRows.slice(0, attemptPageSize) : attemptRows;
 
   // Which of the questions on this page already carry a submitted answer. The examiner UI locks the
   // key of such a question: editing it would silently rewrite scores that were already awarded.
@@ -418,25 +408,14 @@ export async function getExamView(
       total: archivedTotal,
       nextCursor: hasMoreArchived && archived.length > 0 ? archived[archived.length - 1].position : null,
     },
-    attempts: { total: attemptTotal, graded: gradedTotal, latestAwarded: latestGraded?.awarded ?? null },
-    attemptRows: attempts.map((attempt) => {
-      const denominator = attemptDenominator(attempt.total, exam.maximumScore);
-      return {
-        attemptId: attempt.id,
-        userId: attempt.userId,
-        fullName: attempt.user.fullName,
-        attemptNumber: attempt.attemptNumber,
-        status: attempt.status,
-        awarded: attempt.awarded,
-        total: denominator,
-        percentage: attempt.awarded === null ? null : examPercentage(attempt.awarded, denominator),
-        startedAt: attempt.startedAt.toISOString(),
-        submittedAt: attempt.submittedAt?.toISOString() ?? null,
-      };
-    }),
-    attemptsPage: {
+    attempts: {
       total: attemptTotal,
-      nextCursor: hasMoreAttempts && attempts.length > 0 ? attempts[attempts.length - 1].id : null,
+      graded: gradedTotal,
+      inProgress: inProgressTotal,
+      participants: attemptUserRows.length,
+      averagePercentage,
+      averageAwarded,
+      latestSubmittedAt: latestGraded?.submittedAt ? latestGraded.submittedAt.toISOString() : null,
     },
   };
 }

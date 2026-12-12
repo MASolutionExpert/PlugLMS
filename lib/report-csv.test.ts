@@ -3,7 +3,7 @@ import { buildReportCsv, csvField, reportFileName, type CourseReport } from '@/l
 /** Minimal report fixture covering the field shapes (attended/absent, graded/ungraded). */
 function makeReport(): CourseReport {
   return {
-    course: { id: 1, title: 'دوره آزمایشی', status: 'active', startsAt: null, endsAt: null, participantCount: 2 },
+    course: { id: 1, title: 'دوره آزمایشی', status: 'active', startsAt: null, endsAt: null, participantCount: 2, maxParticipants: 100 },
     exam: { exists: true, title: 'آزمون', status: 'open', maximumScore: 100 },
     summary: {
       participants: 2,

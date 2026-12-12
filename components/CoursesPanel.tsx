@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Button, DatePicker, Form, Input, InputNumber, Modal, Space, Table, Tag, Typography, message } from 'antd';
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { CopyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useRouter } from 'next/navigation';
 import dayjs, { type Dayjs } from 'dayjs';
 import { api } from '@/lib/api-client';
@@ -36,6 +36,14 @@ interface CreateCourseForm {
   endsAt?: Dayjs;
 }
 
+/** The duplicate form is the same shape, minus the description (it is copied as-is). */
+interface DuplicateCourseForm {
+  title: string;
+  maxParticipants: number;
+  startsAt?: Dayjs;
+  endsAt?: Dayjs;
+}
+
 export default function CoursesPanel() {
   const router = useRouter();
   const [rows, setRows] = useState<CourseRow[]>([]);
@@ -43,6 +51,9 @@ export default function CoursesPanel() {
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm<CreateCourseForm>();
+  const [duplicateSource, setDuplicateSource] = useState<CourseRow | null>(null);
+  const [duplicating, setDuplicating] = useState(false);
+  const [duplicateForm] = Form.useForm<DuplicateCourseForm>();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -85,6 +96,51 @@ export default function CoursesPanel() {
     }
   };
 
+  /** Open the duplicate popup with the source course's settings prefilled. */
+  const openDuplicate = (row: CourseRow) => {
+    setDuplicateSource(row);
+    duplicateForm.setFieldsValue({
+      title: `${row.title} (کپی)`,
+      maxParticipants: row.maxParticipants,
+      startsAt: row.startsAt ? dayjs(row.startsAt) : undefined,
+      endsAt: row.endsAt ? dayjs(row.endsAt) : undefined,
+    });
+  };
+
+  const closeDuplicate = () => {
+    setDuplicateSource(null);
+    duplicateForm.resetFields();
+  };
+
+  const submitDuplicate = async () => {
+    if (!duplicateSource) return;
+    const values = await duplicateForm.validateFields();
+    setDuplicating(true);
+    try {
+      const { data } = await api.post<{
+        id: number;
+        title: string;
+        examCopied: boolean;
+        questionsCopied: number;
+        room: { ok: boolean; message: string };
+      }>(`/api/courses/${duplicateSource.id}/duplicate`, {
+        title: values.title,
+        maxParticipants: values.maxParticipants,
+        startsAt: values.startsAt ? values.startsAt.toISOString() : undefined,
+        endsAt: values.endsAt ? values.endsAt.toISOString() : undefined,
+      });
+      message.success(`دوره «${data.title}» ساخته شد (${data.questionsCopied} سؤال آزمون کپی شد)`);
+      if (!data.room.ok) message.warning(data.room.message);
+      closeDuplicate();
+      await load();
+    } catch (error) {
+      const message_ = (error as { response?: { data?: { error?: string } } })?.response?.data?.error || 'تکرار دوره ناموفق بود';
+      message.error(message_);
+    } finally {
+      setDuplicating(false);
+    }
+  };
+
   const columns = [
     { title: '#', dataIndex: 'id', width: 60 },
     { title: 'عنوان دوره', dataIndex: 'title' },
@@ -111,9 +167,18 @@ export default function CoursesPanel() {
       title: 'مدیریت',
       key: 'actions',
       render: (_: unknown, row: CourseRow) => (
-        <Button type="link" onClick={() => router.push(`/courses/${row.id}`)}>
-          باز کردن
-        </Button>
+        <Space>
+          <Button type="link" onClick={() => router.push(`/courses/${row.id}`)}>
+            باز کردن
+          </Button>
+          <Button
+            type="link"
+            icon={<CopyOutlined />}
+            onClick={() => openDuplicate(row)}
+          >
+            تکرار
+          </Button>
+        </Space>
       ),
     },
   ];
@@ -169,6 +234,42 @@ export default function CoursesPanel() {
             </Form.Item>
           </div>
         </Form>
+      </Modal>
+
+      <Modal
+        title={
+          <Space>
+            <CopyOutlined />
+            تکرار دوره
+          </Space>
+        }
+        open={duplicateSource !== null}
+        onCancel={closeDuplicate}
+        onOk={() => void submitDuplicate()}
+        okText="ساخت کپی"
+        cancelText="انصراف"
+        confirmLoading={duplicating}
+      >
+        <Form form={duplicateForm} layout="vertical">
+          <Form.Item label="عنوان دوره جدید" name="title" rules={[{ required: true, message: 'عنوان دوره را وارد کنید' }]}>
+            <Input placeholder="مثلاً آموزش ایمنی کار (کپی)" />
+          </Form.Item>
+          <Form.Item label="حداکثر شرکت‌کننده" name="maxParticipants" rules={[{ required: true }]}>
+            <InputNumber min={1} max={1000} style={{ width: '100%' }} />
+          </Form.Item>
+          <div className="toolbar">
+            <Form.Item label="زمان شروع" name="startsAt">
+              <DatePicker showTime format="YYYY/MM/DD HH:mm" />
+            </Form.Item>
+            <Form.Item label="زمان پایان" name="endsAt">
+              <DatePicker showTime format="YYYY/MM/DD HH:mm" />
+            </Form.Item>
+          </div>
+        </Form>
+        <Space direction="vertical" size={2}>
+          <Text type="secondary">توضیحات، آزمون و همهٔ سؤال‌های فعال آن به‌همراه تنظیمات کپی می‌شوند.</Text>
+          <Text type="secondary">شرکت‌کنندگان دورهٔ اصلی کپی نمی‌شوند؛ لیست کپی خالی شروع می‌شود.</Text>
+        </Space>
       </Modal>
     </div>
   );

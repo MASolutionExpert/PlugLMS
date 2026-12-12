@@ -120,6 +120,23 @@ export const addParticipantsSchema = z.union([
   z.object({ entries: z.array(rosterEntrySchema).min(1, 'فهرست شرکت‌کنندگان خالی است').max(1000, 'حداکثر ۱۰۰۰ ردیف در هر بار') }),
 ]);
 
+/**
+ * POST /api/courses/[id]/duplicate — copy a course and its exam as a fresh template. Every field
+ * is optional: an absent value keeps the source course's value (the title gains a «(کپی)» suffix).
+ * Participants are never copied — the duplicate starts with an empty roster by design.
+ */
+export const duplicateCourseSchema = z
+  .object({
+    title: z.string().trim().min(3, 'عنوان دوره حداقل ۳ کاراکتر است').max(150, 'عنوان دوره بیش از حد طولانی است').optional(),
+    maxParticipants: z.coerce.number().int().min(1, 'حداقل ۱ شرکت‌کننده').max(1000, 'حداکثر ۱۰۰۰ شرکت‌کننده').optional(),
+    startsAt: optionalDate,
+    endsAt: optionalDate,
+  })
+  .refine((data) => !data.startsAt || !data.endsAt || new Date(data.endsAt) > new Date(data.startsAt), {
+    message: 'زمان پایان باید بعد از زمان شروع باشد',
+    path: ['endsAt'],
+  });
+
 /** Rotate the join link of one participant. A join link is one-time and time-limited, so the
  * operator needs to replace a link that was used, expired, or handed to the wrong person.
  */

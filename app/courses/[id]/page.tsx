@@ -7,6 +7,7 @@ import {
   Button,
   Card,
   Descriptions,
+  Input,
   Modal,
   Select,
   Space,
@@ -23,6 +24,7 @@ import {
   InboxOutlined,
   LinkOutlined,
   ReloadOutlined,
+  SearchOutlined,
   TeamOutlined,
   UserAddOutlined,
 } from '@ant-design/icons';
@@ -77,6 +79,15 @@ interface ImportOutcome {
   total: number;
 }
 
+/** An existing user the database search found; enrollable with one click. */
+interface DbUserHit {
+  id: number;
+  fullName: string;
+  phone: string;
+  nationalId: string | null;
+  isActive: boolean;
+}
+
 const fmt = (value: string | null) => (value ? dayjs(value).format('YYYY/MM/DD HH:mm') : '—');
 
 function apiErrorMessage(error: unknown, fallback: string): string {
@@ -100,6 +111,12 @@ export default function CoursePage() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkFile, setBulkFile] = useState<File | null>(null);
   const [bulkUploading, setBulkUploading] = useState(false);
+  // «افزودن از دیتابیس»: the popup that searches existing users and enrolls one in a click.
+  const [dbOpen, setDbOpen] = useState(false);
+  const [dbQuery, setDbQuery] = useState('');
+  const [dbResults, setDbResults] = useState<DbUserHit[]>([]);
+  const [dbSearching, setDbSearching] = useState(false);
+  const [dbAddingId, setDbAddingId] = useState<number | null>(null);
   const [provisioning, setProvisioning] = useState(false);
   const [savingStatus, setSavingStatus] = useState(false);
   const [rotating, setRotating] = useState<string | null>(null);
@@ -187,6 +204,61 @@ export default function CoursePage() {
     } catch (error) {
       message.error(apiErrorMessage(error, 'حذف شرکت‌کننده ناموفق بود'));
     }
+  };
+
+  // «افزودن از دیتابیس»: search the users register and enroll an existing user in one click,
+  // through the same roster endpoint as manual entry — no new user record is created.
+  const searchDbUsers = useCallback(
+    async (q: string) => {
+      if (!courseId) return;
+      setDbSearching(true);
+      try {
+        const { data } = await api.get<{ items: DbUserHit[] }>(
+          `/api/courses/${courseId}/participants/search`,
+          { params: q.trim() ? { q: q.trim() } : undefined },
+        );
+        setDbResults(data.items);
+      } catch (error) {
+        message.error(apiErrorMessage(error, 'جستجوی کاربران ناموفق بود'));
+      } finally {
+        setDbSearching(false);
+      }
+    },
+    [courseId],
+  );
+
+  // Debounced search while the popup is open; an empty query lists the newest users.
+  useEffect(() => {
+    if (!dbOpen) return undefined;
+    const timer = setTimeout(() => void searchDbUsers(dbQuery), 300);
+    return () => clearTimeout(timer);
+  }, [dbOpen, dbQuery, searchDbUsers]);
+
+  const addFromDb = async (hit: DbUserHit) => {
+    if (!courseId) return;
+    setDbAddingId(hit.id);
+    try {
+      const { data } = await api.post<ImportOutcome>(`/api/courses/${courseId}/participants`, {
+        entries: [{ phone: hit.phone, nationalId: hit.nationalId, fullName: hit.fullName }],
+      });
+      if (data.rowErrors.length > 0) {
+        message.error(data.rowErrors[0].reason);
+        return;
+      }
+      message.success(`${hit.fullName} به دوره افزوده شد`);
+      setDbResults((rows) => rows.filter((row) => row.id !== hit.id));
+      await load();
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'افزودن به دوره ناموفق بود'));
+    } finally {
+      setDbAddingId(null);
+    }
+  };
+
+  const closeDbSearch = () => {
+    setDbOpen(false);
+    setDbQuery('');
+    setDbResults([]);
   };
 
   const changeStatus = async (status: CourseDetail['status']) => {
@@ -284,6 +356,44 @@ export default function CoursePage() {
     },
   ];
 
+  const dbColumns = [
+    {
+      title: 'نام',
+      dataIndex: 'fullName',
+      render: (fullName: string, row: DbUserHit) => (
+        <Space>
+          <span>{fullName}</span>
+          {row.isActive ? null : <Tag color="orange">غیرفعال</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: 'شماره موبایل',
+      dataIndex: 'phone',
+      render: (phone: string) => <span dir="ltr">{phone}</span>,
+    },
+    {
+      title: 'کد ملی',
+      dataIndex: 'nationalId',
+      render: (nationalId: string | null) => (nationalId ? <span dir="ltr">{nationalId}</span> : <Text type="secondary">—</Text>),
+    },
+    {
+      title: 'افزودن',
+      key: 'add',
+      render: (_: unknown, row: DbUserHit) => (
+        <Button
+          size="small"
+          type="primary"
+          icon={<UserAddOutlined />}
+          loading={dbAddingId === row.id}
+          onClick={() => void addFromDb(row)}
+        >
+          افزودن
+        </Button>
+      ),
+    },
+  ];
+
   return (
     <div className="page-pad">
       <div className="app-content">
@@ -351,11 +461,15 @@ export default function CoursePage() {
                       <Button icon={<TeamOutlined />} onClick={() => setBulkOpen(true)}>
                         افزودن گروهی
                       </Button>
+                      <Button icon={<SearchOutlined />} onClick={() => setDbOpen(true)}>
+                        افزودن از دیتابیس
+                      </Button>
                     </Space>
                     <Text type="secondary">
                       برای افزودن تکی، از دکمه «افزودن کاربر» استفاده کنید (همان فرم ایجاد کاربر: نام، شماره موبایل و کد
-                      ملی). برای ثبت گروهی، فایل اکسل با سه ستون از چپ به راست — شماره، کد ملی، نام نام خانوادگی — را از
-                      طریق «افزودن گروهی» بارگذاری کنید. به هر شرکت‌کننده یک لینک ورود اختصاصی داده می‌شود.
+                      ملی). اگر کاربر قبلاً در بخش کاربران ثبت شده، از «افزودن از دیتابیس» استفاده کنید تا مشخصات دوباره
+                      وارد نشود. برای ثبت گروهی، فایل اکسل با سه ستون از چپ به راست — شماره، کد ملی، نام نام خانوادگی —
+                      را از طریق «افزودن گروهی» بارگذاری کنید. به هر شرکت‌کننده یک لینک ورود اختصاصی داده می‌شود.
                     </Text>
                   </Space>
                 </Card>
@@ -438,6 +552,44 @@ export default function CoursePage() {
             <p className="ant-upload-text">فایل اکسل (xlsx.) را بکشید و رها کنید یا کلیک کنید</p>
             <p className="ant-upload-hint">حداکثر ۵ مگابایت — حداکثر ۱۰۰۰ ردیف در هر بار</p>
           </Upload.Dragger>
+        </Space>
+      </Modal>
+
+      <Modal
+        title={
+          <Space>
+            <SearchOutlined style={{ color: '#1677ff' }} />
+            افزودن از دیتابیس
+          </Space>
+        }
+        open={dbOpen}
+        onCancel={closeDbSearch}
+        footer={null}
+        width={640}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Input
+            allowClear
+            prefix={<SearchOutlined style={{ color: 'rgba(0,0,0,0.45)' }} />}
+            placeholder="جستجو با نام، شماره موبایل یا کد ملی…"
+            value={dbQuery}
+            onChange={(event) => setDbQuery(event.target.value)}
+          />
+          <Table
+            rowKey="id"
+            size="small"
+            loading={dbSearching}
+            columns={dbColumns}
+            dataSource={dbResults}
+            pagination={false}
+            locale={{
+              emptyText: dbQuery.trim() ? 'کاربری با این مشخصات یافت نشد' : 'برای جستجو، نام، شماره یا کد ملی را وارد کنید',
+            }}
+          />
+          <Text type="secondary">
+            کاربران دارای نقش «شرکت‌کننده» که هنوز عضو این دوره نیستند. با زدن «افزودن»، همان کاربر ثبت‌شده به دوره
+            اضافه می‌شود و لازم نیست مشخصاتش دوباره وارد شود.
+          </Text>
         </Space>
       </Modal>
       </div>

@@ -9,6 +9,9 @@
  * The report is built from real rows only; a participant who never joined or never took the
  * exam is reported as absent/not graded rather than fabricated (charter section 3).
  *
+ * `overview: true` serves only the course/exam aggregates with no participant rows — the
+ * course-page report tab uses it, because the per-participant detail lives in the attendance tab.
+ *
  * The rows are paged server-side (cursor pagination). The summary is computed with database-side
  * aggregations, so opening the report no longer reads every participant, every join event and
  * every attempt of the course into the Node process.
@@ -45,6 +48,7 @@ export interface CourseReport {
     startsAt: string | null;
     endsAt: string | null;
     participantCount: number;
+    maxParticipants: number;
   };
   exam: {
     exists: boolean;
@@ -148,7 +152,11 @@ async function latestGradedAttempts(
  */
 export async function getCourseReport(
   courseId: number,
-  { cursor = null, limit = REPORT_PAGE_DEFAULT }: { cursor?: number | null; limit?: number } = {},
+  {
+    cursor = null,
+    limit = REPORT_PAGE_DEFAULT,
+    overview = false,
+  }: { cursor?: number | null; limit?: number; overview?: boolean } = {},
 ): Promise<CourseReport | null> {
   const pageSize = clampPageSize(limit);
 
@@ -160,6 +168,7 @@ export async function getCourseReport(
       status: true,
       startsAt: true,
       endsAt: true,
+      maxParticipants: true,
     },
   });
   if (!course) return null;
@@ -169,6 +178,36 @@ export async function getCourseReport(
     select: { id: true, title: true, status: true, maximumScore: true },
   });
   const maximumScore = exam?.maximumScore ?? 0;
+
+  // Overview mode: the course-page report tab shows only the aggregate view (the per-participant
+  // detail lives in the attendance tab), so the page queries are skipped entirely.
+  if (overview) {
+    const [participantCount, attendanceByUser] = await Promise.all([
+      prisma.courseParticipant.count({ where: { courseId } }),
+      prisma.courseAttendance.groupBy({ by: ['userId'], where: { courseId } }),
+    ]);
+    const summary = await buildSummary(courseId, exam, maximumScore, participantCount, attendanceByUser.length);
+    return {
+      course: {
+        id: course.id,
+        title: course.title,
+        status: course.status,
+        startsAt: course.startsAt?.toISOString() ?? null,
+        endsAt: course.endsAt?.toISOString() ?? null,
+        participantCount,
+        maxParticipants: course.maxParticipants,
+      },
+      exam: {
+        exists: !!exam,
+        title: exam?.title ?? null,
+        status: exam?.status ?? null,
+        maximumScore: exam?.maximumScore ?? null,
+      },
+      summary,
+      rows: [],
+      nextCursor: null,
+    };
+  }
 
   // The page of participants.
   let participants: Prisma.CourseParticipantGetPayload<{ include: { user: true } }>[];
@@ -238,7 +277,8 @@ export async function getCourseReport(
   // The graded averages cover the whole course, not the page.
   const allGrades = exam ? await latestGradedAttempts(exam.id, maximumScore) : new Map<number, LatestGrade>();
   const attendedCount = attendanceByUser.length;
-  const gradedValues = [...allGrades.values()];
+
+  const summary = await buildSummary(courseId, exam, maximumScore, participantCount, attendedCount);
 
   return {
     course: {
@@ -248,6 +288,7 @@ export async function getCourseReport(
       startsAt: course.startsAt?.toISOString() ?? null,
       endsAt: course.endsAt?.toISOString() ?? null,
       participantCount,
+      maxParticipants: course.maxParticipants,
     },
     exam: {
       exists: !!exam,
@@ -255,25 +296,43 @@ export async function getCourseReport(
       status: exam?.status ?? null,
       maximumScore: exam?.maximumScore ?? null,
     },
-    summary: {
-      participants: participantCount,
-      attended: attendedCount,
-      absent: participantCount - attendedCount,
-      attendanceRate: participantCount > 0 ? Math.round((attendedCount / participantCount) * 10000) / 100 : 0,
-      gradedCount: gradedValues.length,
-      averageScore:
-        gradedValues.length > 0
-          ? Math.round((gradedValues.reduce((sum, grade) => sum + grade.awarded, 0) / gradedValues.length) * 100) / 100
-          : 0,
-      averagePercentage:
-        gradedValues.length > 0
-          ? Math.round(
-              (gradedValues.reduce((sum, grade) => sum + (grade.percentage ?? 0), 0) / gradedValues.length) * 100,
-            ) / 100
-          : 0,
-    },
+    summary,
     rows,
     nextCursor: hasMore && page.length > 0 ? page[page.length - 1].userId : null,
+  };
+}
+
+/**
+ * The course-level aggregates of the report, shared by the paged and the overview mode. The exam
+ * averages are computed over the latest graded attempt of every participant — the same "newest
+ * attempt wins" rule the rows and the grades register use.
+ */
+async function buildSummary(
+  courseId: number,
+  exam: { id: number; maximumScore: number } | null,
+  maximumScore: number,
+  participantCount: number,
+  attendedCount: number,
+): Promise<CourseReport['summary']> {
+  const allGrades = exam ? await latestGradedAttempts(exam.id, maximumScore) : new Map<number, LatestGrade>();
+  const gradedValues = [...allGrades.values()];
+
+  return {
+    participants: participantCount,
+    attended: attendedCount,
+    absent: participantCount - attendedCount,
+    attendanceRate: participantCount > 0 ? Math.round((attendedCount / participantCount) * 10000) / 100 : 0,
+    gradedCount: gradedValues.length,
+    averageScore:
+      gradedValues.length > 0
+        ? Math.round((gradedValues.reduce((sum, grade) => sum + grade.awarded, 0) / gradedValues.length) * 100) / 100
+        : 0,
+    averagePercentage:
+      gradedValues.length > 0
+        ? Math.round(
+            (gradedValues.reduce((sum, grade) => sum + (grade.percentage ?? 0), 0) / gradedValues.length) * 100,
+          ) / 100
+        : 0,
   };
 }
 

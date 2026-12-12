@@ -2,7 +2,7 @@ import { buildReportXlsx, reportXlsxFileName } from '@/lib/report-xlsx';
 import type { CourseReport } from '@/lib/report-csv';
 
 const report = (): CourseReport => ({
-  course: { id: 1, title: 'دوره آزمایشی', status: 'active', startsAt: null, endsAt: null, participantCount: 2 },
+  course: { id: 1, title: 'دوره آزمایشی', status: 'active', startsAt: null, endsAt: null, participantCount: 2, maxParticipants: 100 },
   exam: { exists: true, title: 'آزمون', status: 'open', maximumScore: 100 },
   summary: {
     participants: 2,

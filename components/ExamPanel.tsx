@@ -14,6 +14,7 @@ import {
   Radio,
   Select,
   Space,
+  Statistic,
   Switch,
   Table,
   Tag,
@@ -58,17 +59,16 @@ interface PageInfo {
   nextCursor: number | null;
 }
 
-interface ExamAttemptRow {
-  attemptId: number;
-  userId: number;
-  fullName: string;
-  attemptNumber: number;
-  status: string;
-  awarded: number | null;
-  total: number | null;
-  percentage: number | null;
-  startedAt: string;
-  submittedAt: string | null;
+interface ExamAttemptStats {
+  /** Every attempt ever started (in progress, submitted and graded). */
+  total: number;
+  graded: number;
+  inProgress: number;
+  /** Distinct participants with at least one attempt. */
+  participants: number;
+  averagePercentage: number;
+  averageAwarded: number;
+  latestSubmittedAt: string | null;
 }
 
 interface ExamView {
@@ -85,9 +85,7 @@ interface ExamView {
   archivedQuestions: ExamQuestion[];
   questionsPage: PageInfo;
   archivedQuestionsPage: PageInfo;
-  attempts: { total: number; graded: number; latestAwarded: number | null };
-  attemptRows: ExamAttemptRow[];
-  attemptsPage: PageInfo;
+  attempts: ExamAttemptStats;
 }
 
 const STATUS_LABEL: Record<ExamView['status'], { text: string; color: string }> = {
@@ -142,7 +140,6 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
   // Server-side pagination: the cursor of every visited page of each paged list.
   const [questionCursors, setQuestionCursors] = useState<Array<number | null>>([null]);
   const [archivedCursors, setArchivedCursors] = useState<Array<number | null>>([null]);
-  const [attemptCursors, setAttemptCursors] = useState<Array<number | null>>([null]);
   const [creating, setCreating] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [savingQuestion, setSavingQuestion] = useState(false);
@@ -157,15 +154,15 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
   const [selectedType, setSelectedType] = useState<QuestionType>('single');
 
   const load = useCallback(
-    async (cursors?: { questions?: number | null; archived?: number | null; attempts?: number | null }) => {
+    async (cursors?: { questions?: number | null; archived?: number | null }) => {
       setLoading(true);
       try {
-        // The questions and the attempts are paged on the server: the client asks for one page of
-        // each list and follows the cursors it gets back.
+        // The questions are paged on the server: the client asks for one page of each list and
+        // follows the cursors it gets back. The attempt statistics are aggregate-only, so there
+        // is no attempts paging.
         const query = new URLSearchParams();
         if (cursors?.questions) query.set('questionsCursor', String(cursors.questions));
         if (cursors?.archived) query.set('archivedCursor', String(cursors.archived));
-        if (cursors?.attempts) query.set('attemptsCursor', String(cursors.attempts));
         const suffix = query.toString();
         const { data } = await api.get<{ item: ExamView }>(
           `/api/courses/${courseId}/exam${suffix ? `?${suffix}` : ''}`,
@@ -188,13 +185,11 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
 
   const currentQuestionCursor = questionCursors[questionCursors.length - 1] ?? null;
   const currentArchivedCursor = archivedCursors[archivedCursors.length - 1] ?? null;
-  const currentAttemptCursor = attemptCursors[attemptCursors.length - 1] ?? null;
 
   /** Reload one of the paged lists. */
-  const loadList = (kind: 'questions' | 'archived' | 'attempts', cursor: number | null) => {
+  const loadList = (kind: 'questions' | 'archived', cursor: number | null) => {
     if (kind === 'questions') void load({ questions: cursor });
-    else if (kind === 'archived') void load({ archived: cursor });
-    else void load({ attempts: cursor });
+    else void load({ archived: cursor });
   };
 
   const nextQuestionPage = () => {
@@ -225,26 +220,11 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
     loadList('archived', stack[stack.length - 1] ?? null);
   };
 
-  const nextAttemptPage = () => {
-    const next = exam?.attemptsPage.nextCursor;
-    if (next === null || next === undefined) return;
-    setAttemptCursors([...attemptCursors, next]);
-    loadList('attempts', next);
-  };
-
-  const prevAttemptPage = () => {
-    if (attemptCursors.length <= 1) return;
-    const stack = attemptCursors.slice(0, -1);
-    setAttemptCursors(stack);
-    loadList('attempts', stack[stack.length - 1] ?? null);
-  };
-
   /** Reload every list of the current page (after a change of the exam). */
   const reloadCurrentPages = () =>
     load({
       questions: currentQuestionCursor,
       archived: currentArchivedCursor,
-      attempts: currentAttemptCursor,
     });
 
   const createExam = async () => {
@@ -257,7 +237,6 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
       });
       setQuestionCursors([null]);
       setArchivedCursors([null]);
-      setAttemptCursors([null]);
       await load();
       message.success('آزمون ساخته شد؛ اکنون سؤال‌ها را اضافه کنید');
       setCreateOpen(false);
@@ -506,34 +485,6 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
     },
   ];
 
-  const attemptColumns = [
-    { title: 'شرکت‌کننده', dataIndex: 'fullName' },
-    { title: 'تلاش', dataIndex: 'attemptNumber', width: 72 },
-    {
-      title: 'وضعیت',
-      dataIndex: 'status',
-      width: 110,
-      render: (status: string) => (
-        <Tag color={status === 'graded' ? 'green' : status === 'in_progress' ? 'blue' : 'default'}>
-          {status === 'graded' ? 'تصحیح‌شده' : status === 'in_progress' ? 'در حال پاسخ' : status}
-        </Tag>
-      ),
-    },
-    {
-      title: 'امتیاز',
-      key: 'score',
-      width: 170,
-      render: (_: unknown, row: ExamAttemptRow) =>
-        row.awarded === null ? '—' : `${row.awarded} از ${row.total} (${row.percentage}%)`,
-    },
-    {
-      title: 'زمان ارسال',
-      dataIndex: 'submittedAt',
-      width: 160,
-      render: (value: string | null) => (value ? dayjs(value).format('YYYY/MM/DD HH:mm') : '—'),
-    },
-  ];
-
   if (loading && !exam) {
     return <Card loading style={{ marginBottom: 16 }} />;
   }
@@ -681,37 +632,52 @@ export default function ExamPanel({ courseId }: { courseId: string }) {
 
         <Card
           size="small"
-          title="تلاش‌های آزمون"
-          extra={<Tag>{exam.attemptsPage.total} تلاش</Tag>}
+          title="وضعیت آزمون"
+          extra={<Text type="secondary">آمار کلی — جزئیات هر شرکت‌کننده در تب «نمرات»</Text>}
           styles={{ body: { paddingTop: 8 } }}
         >
-          {exam.attemptRows.length === 0 ? (
+          {exam.attempts.total === 0 ? (
             <Text type="secondary">هنوز تلاشی برای این آزمون ثبت نشده است.</Text>
           ) : (
-            <Table
-              rowKey="attemptId"
-              size="small"
-              columns={attemptColumns}
-              dataSource={exam.attemptRows}
-              pagination={false}
-              scroll={{ x: 'max-content' }}
-            />
+            <Space wrap size="large" align="center" style={{ width: '100%' }}>
+              <Statistic title="کل تلاش‌ها" value={exam.attempts.total} />
+              <Statistic
+                title="در حال پاسخ"
+                value={exam.attempts.inProgress}
+                valueStyle={exam.attempts.inProgress > 0 ? { color: '#1677ff' } : undefined}
+              />
+              <Statistic
+                title="تصحیح‌شده"
+                value={exam.attempts.graded}
+                valueStyle={exam.attempts.graded > 0 ? { color: '#1a7f37' } : undefined}
+              />
+              <Statistic title="شرکت‌کننده در آزمون" value={exam.attempts.participants} />
+              <Statistic
+                title="میانگین نمره"
+                value={exam.attempts.averageAwarded}
+                suffix={`از ${exam.maximumScore}`}
+                precision={2}
+              />
+              <Statistic
+                title="میانگین درصد"
+                value={exam.attempts.averagePercentage}
+                suffix="٪"
+                precision={2}
+                valueStyle={
+                  exam.attempts.averagePercentage >= 50 ? { color: '#1a7f37' } : { color: '#cf1322' }
+                }
+              />
+              <Statistic
+                title="آخرین ارسال"
+                value={
+                  exam.attempts.latestSubmittedAt
+                    ? dayjs(exam.attempts.latestSubmittedAt).format('YYYY/MM/DD HH:mm')
+                    : '—'
+                }
+                valueStyle={{ fontSize: 18 }}
+              />
+            </Space>
           )}
-          <Space wrap style={{ marginTop: 12 }}>
-            <Button onClick={prevAttemptPage} disabled={attemptCursors.length <= 1} loading={loading}>
-              صفحه قبلی
-            </Button>
-            <Button
-              onClick={nextAttemptPage}
-              disabled={exam.attemptsPage.nextCursor === null}
-              loading={loading}
-            >
-              صفحه بعدی
-            </Button>
-            <Text type="secondary">
-              {exam.attemptRows.length} تلاش در این صفحه — مجموع {exam.attemptsPage.total} تلاش
-            </Text>
-          </Space>
         </Card>
       </Space>
 
