@@ -5,6 +5,12 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1] — Stable
+
+First stable release of the 0.2.1 line, published from the owner-approved
+`v0.2.1-alpha.15` content (tested on a real server). Identical to alpha.15; CI
+builds the `0.2.1` and `latest` images.
+
 ## [0.2.1-alpha.15] — participant search, exam/report overview, course duplicate
 
 ### Added
