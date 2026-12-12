@@ -5,6 +5,48 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.2] — Stable
+
+Stable roll-up of the whole 0.2.2 line: it summarizes every change from
+`v0.2.1` through the owner-approved `v0.2.2-alpha.2` (2 prereleases, each
+released and tested as it landed). CI builds the `0.2.2` and `latest` images
+from the green release tag.
+
+### Added
+- Installer (`pluglms-deploy`): the interactive menu header shows the installed
+  PlugLMS version and the tag the app container runs, next to the deploy-script
+  version (`PlugLMS deploy v2.3.10 · installed PlugLMS 0.2.1 (running: 0.2.1)`).
+
+### Fixed
+- Excel roster import (افزودن گروهی): national IDs whose leading zeros Excel
+  stripped were already repaired (9 digits → one zero, 8 digits → two zeros,
+  via `padStart`); the row is now also checksum-validated after the repair, so
+  a genuinely invalid code is rejected per row («کد ملی واردشده معتبر نیست»)
+  instead of being stored as a padded 10-digit garbage ID. The
+  single-participant popup and the user forms were already checksum-gated and
+  stay unchanged.
+- `pluglms-deploy update` no longer reports "Already on the newest release" on
+  a server that runs the last prerelease after the stable of the same number
+  was published (seen as 0.2.1-alpha.15 staying put while 0.2.1 was the newest
+  release). The old comparison ranked tags with `sort -V`, which sorts
+  `0.2.1-alpha.15` above `0.2.1`; the new `version_gt` follows semver, where a
+  prerelease sorts before its own release. `fetch_latest_tag` now picks the
+  semver-newest of the last 10 releases instead of trusting the API's creation
+  order.
+
+### Tests
+- New installer bats tests: the semver ranking (release > its own prereleases,
+  kind ranks alpha < beta < rc, numeric suffixes, leading `v`) and
+  `fetch_latest_tag` picking the semver-newest tag from a stubbed API list.
+
+### Docs
+- The full `CHANGELOG.md` history was restored after an accidental deletion,
+  and the stable roll-up rule is codified in `PROJECT_RULES.md` §1.4.
+
+### Upgrade
+- On the server: `sudo pluglms-deploy update` — the installer self-bumps to the
+  newest release, pulls the `0.2.2` images and runs the migrations.
+
 ## [0.2.2-alpha.2] — Excel roster import: checksum-gate the repaired national ID
 
 ### Fixed
