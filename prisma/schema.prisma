@@ -210,6 +210,13 @@ model CourseAttendance {
   userId    Int      @map("user_id")
   phone     String   // normalized DB shape (no leading zero), denormalized for fast reporting
   joinedAt  DateTime @default(now()) @map("joined_at")
+  // Duration of presence, captured from real PlugNmeet events: `last_joined_at` is the most recent
+  // `participant_joined`, `left_at` the most recent `participant_left` (NULL = still in the room or
+  // no leave event delivered yet). `duration_seconds` accumulates only completed join→leave
+  // segments, so a redelivered event can never inflate the total.
+  lastJoinedAt    DateTime? @map("last_joined_at")
+  leftAt          DateTime? @map("left_at")
+  durationSeconds Int       @default(0) @map("duration_seconds")
   // How this join was recorded. Callers always set this explicitly: "webinar" (the participant
   // actually entered the room, captured from PlugNmeet's `participant_joined` webhook).
   source    String   @default("dashboard")

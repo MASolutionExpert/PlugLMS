@@ -5,7 +5,43 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
-## [0.2.1-alpha.12] — installer 2.3.8: national ID, user search, and Excel bulk enrollment
+## [0.2.1-alpha.13] — attendance duration, and the attendance/grades tabs on the course page
+
+### Added
+- Presence duration: `course_attendance` now records the real time a participant
+  spent in the webinar. Three additive columns (`last_joined_at`, `left_at`,
+  `duration_seconds`, migration
+  `prisma/migrations/20261212130000_attendance_duration`) are fed by the
+  PlugNmeet `participant_left` webhook event (the webhook now resolves both
+  join and leave through one shared path and audits the leave as
+  `webinar_leave`). Only closed join→leave segments accumulate, so a
+  redelivered event can never inflate the total; a duplicate join reopens the
+  segment instead of failing.
+- Course page: two new tabs next to گزارش — «حضور غیاب» (every enrolled
+  participant with کد ملی، نام، حاضر/غایب from real join events, and the
+  presence duration; a participant still in the room is tagged «در جلسه») and
+  «نمرات» (every person who actually attempted the exam with کد ملی، نام،
+  نمره کسب شده from their latest attempt; an ungraded attempt shows «در حال
+  آزمون», never zero). Both tables are paged, RTL, and gated by the existing
+  permissions (`attendance.view` / `exams.view`|`exams.manage`).
+- Exports: each of the two tabs has خروجی CSV and خروجی اکسل buttons above
+  the table (permission `reports.export`, like the report tab; every export
+  is audited). The CSV is UTF-8 with a BOM and CRLF endings; the workbook is
+  written by the new shared XLSX writer (`lib/xlsx-writer.ts`, which the
+  report export now also uses — output unchanged), with national IDs stored
+  as text so leading zeros survive Excel.
+- API: `GET /api/courses/[id]/attendance`,
+  `GET /api/courses/[id]/attendance/export`, `GET /api/courses/[id]/grades`,
+  `GET /api/courses/[id]/grades/export` (all `authorize`-guarded; unknown
+  course answers 404).
+
+### Tests
+- New suites for the registers (`course-registers.test.ts`), the register
+  exports (`registers-export.test.ts`), the presence-duration formatter, and
+  the extended attendance write path (re-join, duplicate leave, open-segment
+  math, legacy rows).
+
+
 
 ### Added
 - National ID (کد ملی) on users: the create-user popup in both the

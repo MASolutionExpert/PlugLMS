@@ -1,4 +1,25 @@
-import { normalizePhone, displayPhone, isValidIranMobile } from './shared';
+import { normalizePhone, displayPhone, isValidIranMobile, formatPresenceDuration } from './shared';
+
+describe('formatPresenceDuration', () => {
+  it('formats seconds only', () => {
+    expect(formatPresenceDuration(45)).toBe('45 ثانیه');
+    expect(formatPresenceDuration(0)).toBe('0 ثانیه');
+  });
+
+  it('formats minutes and seconds', () => {
+    expect(formatPresenceDuration(1385)).toBe('23 دقیقه و 5 ثانیه');
+    expect(formatPresenceDuration(120)).toBe('2 دقیقه');
+  });
+
+  it('formats hours and minutes, dropping the seconds', () => {
+    expect(formatPresenceDuration(4980)).toBe('1 ساعت و 23 دقیقه');
+    expect(formatPresenceDuration(3600)).toBe('1 ساعت');
+  });
+
+  it('clamps negative input to zero', () => {
+    expect(formatPresenceDuration(-5)).toBe('0 ثانیه');
+  });
+});
 
 describe('normalizePhone', () => {
   it('normalizes a standard number with a leading zero', () => {

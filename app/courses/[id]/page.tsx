@@ -30,6 +30,8 @@ import dayjs from 'dayjs';
 import { api } from '@/lib/api-client';
 import { can } from '@/lib/session';
 import ExamPanel from '@/components/ExamPanel';
+import AttendancePanel from '@/components/AttendancePanel';
+import GradesPanel from '@/components/GradesPanel';
 import ReportPanel from '@/components/ReportPanel';
 import UserFormModal, { UserFormValues } from '@/components/UserFormModal';
 
@@ -372,6 +374,12 @@ export default function CoursePage() {
           },
           ...(can('exams.manage')
             ? [{ key: 'exam', label: 'آزمون', children: <ExamPanel courseId={courseId ?? ''} /> }]
+            : []),
+          ...(can('attendance.view') || can('reports.export')
+            ? [{ key: 'attendance', label: 'حضور غیاب', children: <AttendancePanel courseId={courseId ?? ''} /> }]
+            : []),
+          ...(can('exams.view') || can('exams.manage')
+            ? [{ key: 'grades', label: 'نمرات', children: <GradesPanel courseId={courseId ?? ''} /> }]
             : []),
           ...(can('attendance.view') || can('reports.export')
             ? [{ key: 'report', label: 'گزارش', children: <ReportPanel courseId={courseId ?? ''} /> }]

@@ -63,6 +63,20 @@ export function isValidIranNationalId(input: string): boolean {
   return check === (remainder < 2 ? remainder : 11 - remainder);
 }
 
+/**
+ * Format a presence duration in seconds as a short Persian string with Latin digits:
+ * 45 → «45 ثانیه», 1385 → «23 دقیقه و 5 ثانیه», 4980 → «1 ساعت و 23 دقیقه».
+ */
+export function formatPresenceDuration(seconds: number): string {
+  const total = Math.max(0, Math.trunc(seconds) || 0);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) return minutes > 0 ? `${hours} ساعت و ${minutes} دقیقه` : `${hours} ساعت`;
+  if (minutes > 0) return secs > 0 ? `${minutes} دقیقه و ${secs} ثانیه` : `${minutes} دقیقه`;
+  return `${secs} ثانیه`;
+}
+
 /** Base system roles (RBAC from the root) */
 export enum RoleName {
   SUPER_ADMIN = 'SUPER_ADMIN',
