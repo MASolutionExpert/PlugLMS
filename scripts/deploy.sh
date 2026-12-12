@@ -492,7 +492,9 @@ strip_v() {
 fetch_latest_tag() {
   local json tags tag best
   json="$(curl -fsSL --max-time 30 "https://api.github.com/repos/${REPO_SLUG}/releases?per_page=10")" || return 1
-  tags="$(printf '%s\n' "$json" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p')"
+  # The API returns pretty-printed JSON, but read compact JSON too: grep out
+  # every tag_name, however the payload is formatted.
+  tags="$(printf '%s\n' "$json" | grep -o '"tag_name":[[:space:]]*"[^"]*"' | sed 's/.*:[[:space:]]*"\([^"]*\)"$/\1/')"
   [ -n "$tags" ] || return 1
   best=""
   while IFS= read -r tag; do
