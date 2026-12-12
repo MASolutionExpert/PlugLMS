@@ -5,6 +5,35 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.15] — participant search, exam/report overview, course duplicate
+
+### Added
+- Participants tab: an "افزودن از دیتابیس" (add from database) button opens a
+  search modal backed by `GET /api/courses/[id]/participants/search`. It matches
+  existing users by name, national ID or phone number (Persian/Arabic digits
+  are normalized, leading zeros and the 98 prefix are tolerated) and lists the
+  20 best matches (newest users first for an empty query) while hiding users
+  already in the course. Adding reuses the existing participants endpoint, so
+  their details are never re-entered.
+- Courses list: a "تکرار" (duplicate) action next to "مدیریت". `POST
+  /api/courses/[id]/duplicate` copies a course as a reusable template inside a
+  transaction: the new course starts as a `draft`, keeps title (prefixed with
+  «(کپی)» unless overridden), capacity, schedule (optional overrides), exam
+  draft and its active questions with options (positions renumbered), then
+  provisions a fresh PlugNmeet room and audits `duplicate_course`. Course
+  participants are intentionally not copied, so one course can be duplicated
+  many times for different dates.
+
+### Changed
+- Exam tab: the "تلاش‌های آزمون" box no longer lists per-user attempts; it shows
+  a single aggregate status card (total/in-progress/graded attempts,
+  participants, weighted average score and percentage, latest submission).
+- Report tab: now an overview-only view of the course, class and exam — three
+  minimal ring charts (attendance, grading, average percentage) plus summary
+  cards, without the per-user table. The detailed export endpoints (CSV/XLSX)
+  and the detailed report API remain unchanged; `overview=1` skips the row
+  queries. `maxParticipants` was added to the report course payload.
+
 ## [0.2.1-alpha.14] — installer: registry mirrors for slow networks (deploy.sh 2.3.9)
 
 ### Fixed
