@@ -5,6 +5,30 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.14] — installer: registry mirrors for slow networks (deploy.sh 2.3.9)
+
+### Fixed
+- The deploy-script version marker on line 2 of `scripts/deploy.sh` now matches
+  `SCRIPT_VERSION` (both `2.3.9`), which unblocks the failing
+  `SCRIPT_VERSION matches the line-2 marker` bats test that broke the
+  "Deploy script quality" CI job on the last three pushes.
+
+### Added
+- `pluglms-deploy mirrors` (alias `change-mirrors`, menu item «Registry mirrors
+  (change mirrors)») for deployments on servers where pulling from Docker Hub
+  and ghcr.io is slow or blocked. Subcommands: `status` (probe docker.io,
+  ghcr.io and the mirrors; show the current `.env` image refs), `on
+  [--mirror URL]... [--ghcr REGISTRY]` and `off [--ghcr]`. `on` probes each
+  candidate from the server, writes only the reachable ones into
+  `/etc/docker/daemon.json` under `registry-mirrors` (safe JSON merge via
+  python3 or jq, preserving all other keys), restarts the Docker daemon and
+  prints what Docker actually picked up. Built-in candidates:
+  `https://docker.arvancloud.ir` and `https://docker.mirrors.liara.ir`.
+- `--ghcr REGISTRY` rewrites `APP_IMAGE`/`TOOLS_IMAGE`/`DB_IMAGE` in
+  `/opt/pluglms/.env` so the PlugLMS images pull from a ghcr-compatible mirror
+  registry (a daemon registry-mirror entry alone cannot proxy ghcr.io);
+  `mirrors off --ghcr` resets them to `ghcr.io`.
+
 ## [0.2.1-alpha.13] — attendance duration, and the attendance/grades tabs on the course page
 
 ### Added

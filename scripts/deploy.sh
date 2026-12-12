@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pluglms-deploy-version: 2.3.6
+# pluglms-deploy-version: 2.3.9
 #
 # PlugLMS one-command installer and updater (server side).
 #
@@ -18,7 +18,7 @@ set -o pipefail
 # Constants
 # ============================================================
 
-SCRIPT_VERSION="2.3.8"
+SCRIPT_VERSION="2.3.9"
 
 INSTALL_DIR="/opt/pluglms"
 LOG_DIR="${INSTALL_DIR}/logs"
@@ -37,6 +37,11 @@ TOOLS_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms-tools"
 DB_IMAGE="ghcr.io/${GHCR_OWNER}/pluglms-postgres:16-alpine"
 REPO_SLUG="MASolutionExpert/PlugLMS"
 RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/scripts/deploy.sh"
+
+# Docker Hub registry mirrors commonly reachable from Iranian servers. Each
+# candidate is probed from the server at runtime; only reachable ones are used.
+DEFAULT_MIRROR_CANDIDATES="https://docker.arvancloud.ir https://docker.mirrors.liara.ir"
+DAEMON_JSON="/etc/docker/daemon.json"
 
 DEFAULT_PORT="8080"
 DEFAULT_USER="superadmin"
@@ -194,6 +199,280 @@ pick_value() {
   for v in "$@"; do
     [ -n "$v" ] && { printf '%s' "$v"; return 0; }
   done
+  return 0
+}
+
+# ============================================================
+# Registry mirrors (slow or restricted networks)
+# ============================================================
+
+# Probe a registry or mirror: the /v2/ endpoint answering 200 or 401 means alive.
+registry_ok() {
+  local url="${1%/}" code
+  code="$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' "${url}/v2/" 2>/dev/null)" || return 1
+  [ "$code" = "200" ] || [ "$code" = "401" ]
+}
+
+# Join mirror URLs (one per argument) into a JSON array string.
+mirror_list_to_json() {
+  local m out="[" first=1
+  for m in "$@"; do
+    [ -n "$m" ] || continue
+    [ "$first" -eq 1 ] || out="${out}, "
+    out="${out}\"${m%/}\""
+    first=0
+  done
+  printf '%s]' "$out"
+}
+
+# Set (or, with "-" as the list, remove) the Docker daemon "registry-mirrors"
+# key in a daemon.json, keeping every other key. Needs python3 or jq for a safe
+# merge; refuses to guess on a malformed file.
+daemon_json_set_mirrors() {
+  # daemon_json_set_mirrors <daemon.json> <json-array|->
+  local file="$1" json="$2"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$file" "$json" <<'PY'
+import json, sys
+path, mirrors = sys.argv[1], sys.argv[2]
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+except FileNotFoundError:
+    data = {}
+if not isinstance(data, dict):
+    raise SystemExit(f"{path} is not a JSON object; refusing to edit it")
+if mirrors == "-":
+    data.pop("registry-mirrors", None)
+else:
+    data["registry-mirrors"] = json.loads(mirrors)
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, sort_keys=True)
+    f.write("\n")
+PY
+  elif command -v jq >/dev/null 2>&1; then
+    if [ "$json" = "-" ]; then
+      jq 'del(."registry-mirrors")' "$file" > "${file}.tmp" 2>/dev/null || { rm -f "${file}.tmp"; return 1; }
+    else
+      { [ -s "$file" ] && cat "$file" || printf '{}'; } \
+        | jq --argjson m "$json" '. + {"registry-mirrors": $m}' > "${file}.tmp" \
+        || { rm -f "${file}.tmp"; return 1; }
+    fi
+    mv "${file}.tmp" "$file"
+  else
+    err "python3 or jq is required to edit ${file}; install one of them and retry."
+    return 1
+  fi
+}
+
+# Point the stack images (APP_IMAGE / TOOLS_IMAGE / DB_IMAGE in .env) at a
+# ghcr-compatible registry, or back to ghcr.io. A custom registry is probed
+# first; nothing is changed when it does not answer.
+set_ghcr_registry() {
+  # set_ghcr_registry <env-file> <registry>
+  local file="$1" reg="${2%/}"
+  case "$reg" in
+    ""|ghcr.io) reg="ghcr.io" ;;
+    *)
+      if ! registry_ok "https://${reg}"; then
+        err "The registry ${reg} did not answer the /v2/ probe; nothing was changed."
+        return 1
+      fi
+      ;;
+  esac
+  env_set "$file" "APP_IMAGE" "${reg}/${GHCR_OWNER}/pluglms"
+  env_set "$file" "TOOLS_IMAGE" "${reg}/${GHCR_OWNER}/pluglms-tools"
+  env_set "$file" "DB_IMAGE" "${reg}/${GHCR_OWNER}/pluglms-postgres:16-alpine"
+  log_line "Stack images now pull from ${reg}"
+}
+
+# Print one [ok]/[unreach] line per registry worth knowing about.
+show_mirrors_status() {
+  local url
+  echo "Registry reachability from this server (probe of /v2/):"
+  for url in "https://docker.io" "https://ghcr.io" ${DEFAULT_MIRROR_CANDIDATES}; do
+    if registry_ok "$url"; then
+      info "[ok]      ${url}"
+    else
+      warn "[unreach] ${url}"
+    fi
+  done
+  if command -v python3 >/dev/null 2>&1 && [ -s "$DAEMON_JSON" ]; then
+    local current
+    current="$(python3 - "$DAEMON_JSON" <<'PY' 2>/dev/null
+import json, sys
+try:
+    mirrors = json.load(open(sys.argv[1])).get("registry-mirrors", [])
+except Exception:
+    mirrors = []
+print("\n".join(mirrors) if mirrors else "(no registry-mirrors configured)")
+PY
+)" || current=""
+    echo "Docker daemon mirrors (${DAEMON_JSON}):"
+    if [ -n "$current" ]; then dim "${current}"; else dim "  (none)"; fi
+  fi
+  if [ -s "$ENV_FILE" ]; then
+    echo "Stack images (${ENV_FILE}):"
+    dim "  APP_IMAGE=$(env_get "$ENV_FILE" APP_IMAGE)"
+    dim "  TOOLS_IMAGE=$(env_get "$ENV_FILE" TOOLS_IMAGE)"
+    dim "  DB_IMAGE=$(env_get "$ENV_FILE" DB_IMAGE)"
+  fi
+}
+
+restart_docker_daemon() {
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet docker 2>/dev/null; then
+    run_silent "restart the Docker daemon" as_root systemctl restart docker
+  else
+    run_silent "restart the Docker daemon" as_root service docker restart
+  fi
+}
+
+# Write the daemon.json registry-mirrors through a temp copy (root-safe), then
+# restart the daemon and show what Docker actually picked up.
+apply_daemon_mirrors() {
+  # apply_daemon_mirrors <json-array|->
+  local json="$1" tmp verify
+  tmp="$(mktemp)"
+  if [ -s "$DAEMON_JSON" ]; then
+    cp "$DAEMON_JSON" "$tmp" 2>/dev/null || printf '{}\n' > "$tmp"
+  else
+    printf '{}\n' > "$tmp"
+  fi
+  daemon_json_set_mirrors "$tmp" "$json" || { rm -f "$tmp"; fail "Could not build the new ${DAEMON_JSON}."; }
+  as_root mkdir -p /etc/docker
+  as_root cp "$tmp" "$DAEMON_JSON" || { rm -f "$tmp"; fail "Could not write ${DAEMON_JSON}."; }
+  rm -f "$tmp"
+  restart_docker_daemon
+  if command -v docker >/dev/null 2>&1; then
+    verify="$(docker info --format '{{json .RegistryConfig.Mirrors}}' 2>/dev/null || true)"
+    info "Docker now uses these mirrors: ${verify:-unknown}"
+  fi
+}
+
+usage_mirrors() {
+  cat <<'MIRRORS_EOF'
+pluglms-deploy mirrors — registry mirrors for slow or restricted networks
+
+Usage:
+  pluglms-deploy mirrors status                    Probe docker.io, ghcr.io and the mirrors; show current settings
+  pluglms-deploy mirrors on [options]              Enable Docker Hub mirrors in /etc/docker/daemon.json
+      --mirror URL      Use exactly this mirror (repeatable); without it the
+                        built-in candidates (ArvanCloud, Liara) are probed and
+                        only reachable ones are written
+      --ghcr REGISTRY   Also point the stack images at a ghcr-compatible
+                        registry (rewrites APP_IMAGE/TOOLS_IMAGE/DB_IMAGE in
+                        /opt/pluglms/.env); pull with 'pluglms-deploy update'
+  pluglms-deploy mirrors off [--ghcr]              Remove the mirrors (and/or reset the images to ghcr.io)
+
+Note: Docker daemon registry-mirrors only speed up Docker Hub (docker.io)
+pulls. The PlugLMS images come from ghcr.io, so a ghcr proxy needs --ghcr.
+MIRRORS_EOF
+}
+
+cmd_mirrors() {
+  local sub="${1:-status}"
+  [ "$#" -gt 0 ] && shift
+  case "$sub" in
+    status|-s)
+      show_mirrors_status
+      ;;
+    on)
+      local mirrors=() ghcr_reg="" reachable=() url chosen_json
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --mirror)
+            [ -n "${2:-}" ] || fail "--mirror needs a URL argument."
+            mirrors+=("${2%/}")
+            shift 2
+            ;;
+          --ghcr)
+            [ -n "${2:-}" ] || fail "--ghcr needs a registry argument."
+            ghcr_reg="${2%/}"
+            shift 2
+            ;;
+          --yes) shift ;;
+          *) fail "Unknown option for 'mirrors on': $1 (help: pluglms-deploy mirrors)" ;;
+        esac
+      done
+      [ "${#mirrors[@]}" -gt 0 ] || read -r -a mirrors <<< "$DEFAULT_MIRROR_CANDIDATES"
+      for url in "${mirrors[@]}"; do
+        if registry_ok "$url"; then
+          reachable+=("$url")
+          info "mirror reachable: ${url}"
+        else
+          warn "mirror unreachable, skipped: ${url}"
+        fi
+      done
+      if [ "${#reachable[@]}" -eq 0 ]; then
+        fail "None of the mirror candidates answered. Nothing was changed."
+      fi
+      chosen_json="$(mirror_list_to_json "${reachable[@]}")"
+      apply_daemon_mirrors "$chosen_json"
+      if [ -n "$ghcr_reg" ]; then
+        [ -s "$ENV_FILE" ] || fail "${ENV_FILE} is missing; run 'pluglms-deploy install' before --ghcr."
+        set_ghcr_registry "$ENV_FILE" "$ghcr_reg" || fail "The ghcr registry was not changed."
+        info "Stack images now point at $(env_get "$ENV_FILE" APP_IMAGE). Pull them with: pluglms-deploy update"
+      fi
+      ;;
+    off)
+      local ghcr_reset=0
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --ghcr) ghcr_reset=1; shift ;;
+          --yes) shift ;;
+          *) fail "Unknown option for 'mirrors off': $1 (help: pluglms-deploy mirrors)" ;;
+        esac
+      done
+      apply_daemon_mirrors "-"
+      if [ "$ghcr_reset" -eq 1 ]; then
+        [ -s "$ENV_FILE" ] || fail "${ENV_FILE} is missing; nothing to reset."
+        set_ghcr_registry "$ENV_FILE" "ghcr.io"
+        info "Stack images reset to ghcr.io. Pull them with: pluglms-deploy update"
+      fi
+      ;;
+    -h|--help|help)
+      usage_mirrors
+      ;;
+    *)
+      err "Unknown mirrors action: ${sub}"
+      usage_mirrors >&2
+      return 1
+      ;;
+  esac
+}
+
+# Interactive 'change mirrors' flow for the menu.
+change_mirrors_menu() {
+  show_mirrors_status
+  echo ""
+  local ans="" reg=""
+  prompt_yes_no ans "Configure Docker Hub mirrors in /etc/docker/daemon.json?" "y"
+  if [ "$ans" = "y" ]; then
+    ans="n"
+    prompt_yes_no ans "Use a custom mirror URL (no = built-in ArvanCloud/Liara list)?" "n"
+    if [ "$ans" = "y" ]; then
+      prompt_text reg "Mirror URL (e.g. https://docker.example.ir)" ""
+      [ -n "$reg" ] && apply_daemon_mirrors "$(mirror_list_to_json "$reg")"
+    else
+      cmd_mirrors on --yes
+    fi
+  else
+    ans="n"
+    prompt_yes_no ans "Remove the configured Docker Hub mirrors?" "n"
+    [ "$ans" = "y" ] && apply_daemon_mirrors "-"
+  fi
+  echo ""
+  ans="n"
+  prompt_yes_no ans "Point the PlugLMS images at a ghcr-compatible mirror registry?" "n"
+  if [ "$ans" = "y" ]; then
+    prompt_text reg "Registry (e.g. ghcr-proxy.example.ir, empty = back to ghcr.io)" ""
+    if [ -n "$reg" ]; then
+      [ -s "$ENV_FILE" ] || fail "${ENV_FILE} is missing; run 'pluglms-deploy install' first."
+      set_ghcr_registry "$ENV_FILE" "$reg" && info "Pull the images with: pluglms-deploy update"
+    else
+      [ -s "$ENV_FILE" ] && set_ghcr_registry "$ENV_FILE" "ghcr.io"
+    fi
+  fi
   return 0
 }
 
@@ -1894,6 +2173,8 @@ Usage:
   pluglms-deploy db <action>       Database operations: backup, restore, list,
                                    status, health, doctor, migrate (help: db help)
   pluglms-deploy restart           Restart the app
+  pluglms-deploy mirrors <action>  Registry mirrors for slow networks: status,
+                                   on [--mirror URL]... [--ghcr REGISTRY], off [--ghcr]
   pluglms-deploy uninstall         Remove PlugLMS completely (alias: remove);
                                    --purge-backups also deletes the backups
   pluglms-deploy self-update       Update this deploy script itself
@@ -1922,12 +2203,13 @@ menu() {
     echo " 3) Status"
     echo " 4) Logs (Ctrl+C to stop)"
     echo " 5) Database (backup / restore / doctor)"
-    echo " 6) Restart"
-    echo " 7) Update this deploy script"
-    echo " 8) Remove PlugLMS (uninstall)"
-    echo " 9) Exit"
+    echo " 6) Registry mirrors (change mirrors)"
+    echo " 7) Restart"
+    echo " 8) Update this deploy script"
+    echo " 9) Remove PlugLMS (uninstall)"
+    echo "10) Exit"
     local choice=""
-    printf '%b' "${C_CYAN}Choose [1-9]: ${C_RESET}" >&"$PROMPT_FD"
+    printf '%b' "${C_CYAN}Choose [1-10]: ${C_RESET}" >&"$PROMPT_FD"
     IFS= read -r choice <&"$PROMPT_FD" || exit 0
     case "$choice" in
       1) cmd_install ;;
@@ -1935,10 +2217,11 @@ menu() {
       3) cmd_status ;;
       4) cmd_logs ;;
       5) db_menu ;;
-      6) cmd_restart ;;
-      7) cmd_self_update ;;
-      8) cmd_uninstall ;;
-      9) exit 0 ;;
+      6) change_mirrors_menu ;;
+      7) cmd_restart ;;
+      8) cmd_self_update ;;
+      9) cmd_uninstall ;;
+      10) exit 0 ;;
       *) : ;;
     esac
   done
@@ -1980,6 +2263,10 @@ main() {
       ;;
     restart)
       cmd_restart
+      ;;
+    mirrors|change-mirrors)
+      shift
+      cmd_mirrors "$@"
       ;;
     remove|uninstall)
       shift

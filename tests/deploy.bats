@@ -644,3 +644,79 @@ APP_ENV_KEYS=(
   grep -q 'pluglms-deploy uninstall' "${SCRIPT_PATH}"
   grep -q 'Remove PlugLMS (uninstall)' "${SCRIPT_PATH}"
 }
+
+# ---- registry mirrors ------------------------------------------------------
+
+@test "default mirror candidates include the Iranian mirrors" {
+  out="$(lib 'printf "%s" "$DEFAULT_MIRROR_CANDIDATES"')"
+  [[ "$out" == *docker.arvancloud.ir* ]]
+  [[ "$out" == *docker.mirrors.liara.ir* ]]
+}
+
+@test "mirror_list_to_json builds a JSON array" {
+  out="$(lib 'mirror_list_to_json https://a.example/ https://b.example')"
+  [ "$out" = '["https://a.example", "https://b.example"]' ]
+  out="$(lib 'mirror_list_to_json')"
+  [ "$out" = '[]' ]
+}
+
+@test "daemon_json_set_mirrors merges, keeps other keys and removes on '-'" {
+  f="$(mktemp)"
+  printf '{"max-concurrent-downloads": 3}\n' > "$f"
+  run lib "daemon_json_set_mirrors '$f' '[\"https://m.example\"]'"
+  [ "$status" -eq 0 ]
+  grep -q '"registry-mirrors": \[' "$f"
+  grep -q 'max-concurrent-downloads' "$f"
+  run lib "daemon_json_set_mirrors '$f' -"
+  [ "$status" -eq 0 ]
+  ! grep -q 'registry-mirrors' "$f"
+  grep -q 'max-concurrent-downloads' "$f"
+  rm -f "$f"
+}
+
+@test "daemon_json_set_mirrors creates a file when daemon.json is missing" {
+  f="$(mktemp -u)"
+  run lib "daemon_json_set_mirrors '$f' '[\"https://m.example\"]'"
+  [ "$status" -eq 0 ]
+  grep -q 'https://m.example' "$f"
+  rm -f "$f"
+}
+
+@test "daemon_json_set_mirrors refuses a non-object daemon.json" {
+  f="$(mktemp)"
+  printf '[1, 2]\n' > "$f"
+  run lib "daemon_json_set_mirrors '$f' '[\"https://m.example\"]'"
+  [ "$status" -ne 0 ]
+  rm -f "$f"
+}
+
+@test "set_ghcr_registry rewrites and resets the stack images" {
+  d="$(mktemp -d)"
+  printf 'APP_IMAGE=ghcr.io/masolutionexpert/pluglms\nTOOLS_IMAGE=ghcr.io/masolutionexpert/pluglms-tools\nDB_IMAGE=ghcr.io/masolutionexpert/pluglms-postgres:16-alpine\n' > "$d/.env"
+  run lib "set_ghcr_registry '$d/.env' ghcr.io"
+  [ "$status" -eq 0 ]
+  grep -q '^APP_IMAGE=ghcr.io/masolutionexpert/pluglms$' "$d/.env"
+  grep -q '^DB_IMAGE=ghcr.io/masolutionexpert/pluglms-postgres:16-alpine$' "$d/.env"
+  rm -rf "$d"
+}
+
+@test "usage, menu and dispatch document the mirrors command" {
+  grep -q 'pluglms-deploy mirrors' "${SCRIPT_PATH}"
+  grep -q 'Registry mirrors (change mirrors)' "${SCRIPT_PATH}"
+  grep -q 'mirrors|change-mirrors)' "${SCRIPT_PATH}"
+}
+
+@test "mirrors help prints the usage" {
+  run bash -c "bash '${SCRIPT_PATH}' mirrors --help < /dev/null 2>&1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'pluglms-deploy mirrors'* ]]
+  [[ "$output" == *'--ghcr REGISTRY'* ]]
+}
+
+@test "mirrors rejects unknown actions and options" {
+  run bash -c "bash '${SCRIPT_PATH}' mirrors bogus < /dev/null 2>&1"
+  [ "$status" -eq 1 ]
+  run bash -c "bash '${SCRIPT_PATH}' mirrors on --bogus < /dev/null 2>&1"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'Unknown option'* ]]
+}
