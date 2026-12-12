@@ -103,10 +103,10 @@ lib() {
 }
 
 @test "fetch_latest_tag picks the semver-newest of the recent releases" {
-  stub='curl() { printf "%s" "[{""tag_name"":""v0.2.1""},{""tag_name"":""v0.2.1-alpha.15""},{""tag_name"":""v0.2.0""}]"; }'
+  stub='curl() { printf "%s" "[{\"tag_name\":\"v0.2.1\"},{\"tag_name\":\"v0.2.1-alpha.15\"},{\"tag_name\":\"v0.2.0\"}]"; }'
   out="$(lib "$stub; fetch_latest_tag")"
   [ "$out" = "v0.2.1" ]
-  stub='curl() { printf "%s" "[{""tag_name"":""v0.2.2-alpha.1""},{""tag_name"":""v0.2.1""}]"; }'
+  stub='curl() { printf "%s" "[{\"tag_name\":\"v0.2.2-alpha.1\"},{\"tag_name\":\"v0.2.1\"}]"; }'
   out="$(lib "$stub; fetch_latest_tag")"
   [ "$out" = "v0.2.2-alpha.1" ]
 }
