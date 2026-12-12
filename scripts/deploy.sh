@@ -519,6 +519,7 @@ semver_split() {
     *-*) rest="${v%%-*}"; S_PRE="${v#*-}" ;;
   esac
   local IFS=.
+  # shellcheck disable=SC2086  # intentional split on "."
   set -- $rest
   S_MAJ="${1:-0}"; S_MIN="${2:-0}"; S_PAT="${3:-0}"
   case "$S_MAJ" in ''|*[!0-9]*) S_MAJ=0 ;; esac
