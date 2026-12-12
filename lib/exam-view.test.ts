@@ -11,6 +11,7 @@ jest.mock('./prisma', () => ({
     exam: { findUnique: jest.fn() },
     examQuestion: { findMany: jest.fn(), count: jest.fn() },
     examAttempt: { count: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
+    examAttemptAnswer: { groupBy: jest.fn() },
   },
 }));
 
@@ -28,6 +29,7 @@ const mockQuestionCount = prisma.examQuestion.count as unknown as jest.Mock;
 const mockAttemptCount = prisma.examAttempt.count as unknown as jest.Mock;
 const mockAttemptFindFirst = prisma.examAttempt.findFirst as unknown as jest.Mock;
 const mockAttemptFindMany = prisma.examAttempt.findMany as unknown as jest.Mock;
+const mockAnswerGroupBy = prisma.examAttemptAnswer.groupBy as unknown as jest.Mock;
 
 function question(id: number, position: number, archivedAt: string | null) {
   return {
@@ -89,6 +91,10 @@ beforeEach(() => {
   mockAttemptCount.mockReset();
   mockAttemptFindFirst.mockReset();
   mockAttemptFindMany.mockReset();
+  mockAnswerGroupBy.mockReset();
+
+  // No question carries a stored answer unless a test says otherwise.
+  mockAnswerGroupBy.mockResolvedValue([]);
 
   mockExamFindUnique.mockResolvedValue({
     id: 9,
@@ -237,5 +243,26 @@ describe('getExamView', () => {
     );
     expect(view?.attemptRows.map((row) => row.attemptId)).toEqual([20]);
     expect(view?.attemptsPage.nextCursor).toBe(20);
+  });
+
+  it('exposes the answer key and marks the questions that already carry a submitted answer', async () => {
+    mockAnswerGroupBy.mockResolvedValue([{ questionId: 2 }]);
+
+    const view = await getExamView(5, { questionsLimit: 2, archivedLimit: 1 });
+
+    expect(mockAnswerGroupBy).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { questionId: { in: [1, 2, 11] } } }),
+    );
+    expect(view?.questions.map((row) => row.hasAnswers)).toEqual([false, true]);
+    const [first] = view?.questions ?? [];
+    expect(first?.options[0]?.isCorrect).toBe(true);
+    expect(first?.reference).toBe('A');
+    expect(view?.archivedQuestions[0]?.hasAnswers).toBe(false);
+  });
+
+  it('asks the database for the answered question ids of the whole page at once', async () => {
+    await getExamView(5, { questionsLimit: 2 });
+
+    expect(mockAnswerGroupBy).toHaveBeenCalledTimes(1);
   });
 });

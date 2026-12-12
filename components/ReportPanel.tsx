@@ -170,6 +170,7 @@ export default function ReportPanel({ courseId }: { courseId: string }) {
           <Descriptions.Item label="نرخ حضور">{report.summary.attendanceRate}٪</Descriptions.Item>
           <Descriptions.Item label="شرکت‌کننده در آزمون">{report.summary.gradedCount}</Descriptions.Item>
           <Descriptions.Item label="میانگین امتیاز">{report.summary.averageScore}</Descriptions.Item>
+          <Descriptions.Item label="میانگین درصد">{report.summary.averagePercentage}٪</Descriptions.Item>
         </Descriptions>
 
         {report.rows.length === 0 ? (

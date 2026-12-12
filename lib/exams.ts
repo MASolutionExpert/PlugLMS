@@ -21,6 +21,7 @@ import {
   scoreExam,
   shuffleIndices,
 } from './exam';
+import { examQuestionSchema, examQuestionUpdateSchema } from './validation';
 
 /**
  * Version of the attempt snapshot stored in `ExamAttempt.snapshotOrder`.
@@ -31,6 +32,8 @@ export const SNAPSHOT_VERSION = 2;
 export interface ExamQuestionOptionView {
   id: number;
   label: string;
+  /** Grading flag of the option — exposed to the examiner only, never to a participant. */
+  isCorrect?: boolean;
 }
 
 export interface ExamQuestionView {
@@ -44,6 +47,12 @@ export interface ExamQuestionView {
   /** Grading fields are only exposed to the examiner, never to a participant taking the exam. */
   reference: string | null;
   explanation: string | null;
+  /**
+   * True when at least one submitted attempt already carries an answer for this question. The
+   * examiner UI uses it to lock the structural fields (type/options/key) of the question.
+   * Computed for examiner views only; participant views leave it undefined.
+   */
+  hasAnswers?: boolean;
   options: ExamQuestionOptionView[];
 }
 
@@ -134,6 +143,7 @@ function questionView(
     options: Array<{ id: number; label: string; isCorrect: boolean }>;
   },
   includeAnswers: boolean,
+  hasAnswers = false,
 ): ExamQuestionView {
   return {
     id: question.id,
@@ -144,7 +154,12 @@ function questionView(
     archivedAt: question.archivedAt ? question.archivedAt.toISOString() : null,
     reference: includeAnswers ? question.reference : null,
     explanation: includeAnswers ? question.explanation : null,
-    options: question.options.map((option) => ({ id: option.id, label: option.label })),
+    hasAnswers: includeAnswers ? hasAnswers : undefined,
+    options: question.options.map((option) =>
+      includeAnswers
+        ? { id: option.id, label: option.label, isCorrect: option.isCorrect }
+        : { id: option.id, label: option.label },
+    ),
   };
 }
 
@@ -371,6 +386,17 @@ export async function getExamView(
   const hasMoreAttempts = attemptRows.length > attemptPageSize;
   const attempts = hasMoreAttempts ? attemptRows.slice(0, attemptPageSize) : attemptRows;
 
+  // Which of the questions on this page already carry a submitted answer. The examiner UI locks the
+  // key of such a question: editing it would silently rewrite scores that were already awarded.
+  const pageQuestionIds = [...questions, ...archived].map((question) => question.id);
+  const answeredRows = pageQuestionIds.length
+    ? await prisma.examAttemptAnswer.groupBy({
+        by: ['questionId'],
+        where: { questionId: { in: pageQuestionIds } },
+      })
+    : [];
+  const answeredIds = new Set(answeredRows.map((row) => row.questionId));
+
   return {
     id: exam.id,
     courseId: exam.courseId,
@@ -381,8 +407,8 @@ export async function getExamView(
     maximumScore: exam.maximumScore,
     attemptLimit: exam.attemptLimit,
     shuffleQuestions: exam.shuffleQuestions,
-    questions: questions.map((question) => questionView(question, true)),
-    archivedQuestions: archived.map((question) => questionView(question, true)),
+    questions: questions.map((question) => questionView(question, true, answeredIds.has(question.id))),
+    archivedQuestions: archived.map((question) => questionView(question, true, answeredIds.has(question.id))),
     questionsPage: {
       total: questionTotal,
       nextCursor:
@@ -413,6 +439,120 @@ export async function getExamView(
       nextCursor: hasMoreAttempts && attempts.length > 0 ? attempts[attempts.length - 1].id : null,
     },
   };
+}
+
+/** Result of a question edit: either the updated examiner view, or an HTTP status with a Persian message. */
+export type UpdateExamQuestionResult =
+  | { ok: true; examId: number; question: ExamQuestionView }
+  | { ok: false; status: number; message: string };
+
+/**
+ * The fields that define what a question grades and against which key. Once a submitted attempt
+ * carries an answer for the question, these are locked: changing them would silently rewrite the
+ * grade of attempts that were already scored.
+ */
+function isStructuralPatch(patch: { type?: unknown; options?: unknown; reference?: unknown }): boolean {
+  return patch.type !== undefined || patch.options !== undefined || patch.reference !== undefined;
+}
+
+/**
+ * Edit one exam question (exams.manage). The patch is merged onto the current question and the
+ * effective state is validated with the same schema used at creation, so the type-dependent rules
+ * (option count, correct-answer count, reference) have one single source of truth.
+ *
+ * The key rule: prompt/score/explanation stay editable at any time, but as soon as a submitted
+ * attempt carries an answer for the question, its structural fields (type, options, reference) are
+ * locked — the operator replaces such a question by archiving it and authoring a new one. Scores
+ * that were already awarded are never recomputed by an edit.
+ */
+export async function updateExamQuestion(
+  courseId: number,
+  questionId: number,
+  patch: unknown,
+): Promise<UpdateExamQuestionResult> {
+  const parsedPatch = examQuestionUpdateSchema.safeParse(patch);
+  if (!parsedPatch.success) {
+    return {
+      ok: false,
+      status: 422,
+      message: parsedPatch.error.issues[0]?.message ?? 'درخواست نامعتبر است',
+    };
+  }
+
+  const exam = await prisma.exam.findUnique({ where: { courseId } });
+  if (!exam) return { ok: false, status: 404, message: 'برای این دوره آزمونی ساخته نشده است' };
+
+  const question = await prisma.examQuestion.findUnique({
+    where: { id: questionId },
+    include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
+  });
+  if (!question || question.examId !== exam.id || question.archivedAt) {
+    return { ok: false, status: 404, message: 'سؤال یافت نشد یا بایگانی شده است' };
+  }
+
+  const answeredCount = await prisma.examAttemptAnswer.count({ where: { questionId: question.id } });
+  if (answeredCount > 0 && isStructuralPatch(parsedPatch.data)) {
+    return {
+      ok: false,
+      status: 409,
+      message:
+        'این سؤال پاسخ ثبت‌شده دارد؛ نوع سؤال، گزینه‌ها و کلید قابل تغییر نیستند. سؤال را بایگانی و سؤال جدید بسازید.',
+    };
+  }
+
+  // Effective state = current question + patch. The create schema is the single validator, so an
+  // edit can never produce a question that POST would have rejected.
+  const effective = {
+    prompt: parsedPatch.data.prompt ?? question.prompt,
+    type: parsedPatch.data.type ?? (question.type as ExamQuestionType),
+    score: parsedPatch.data.score ?? question.score,
+    // Stored nulls become undefined: the create schema models "no value" as undefined, not null.
+    explanation:
+      parsedPatch.data.explanation !== undefined ? parsedPatch.data.explanation : question.explanation ?? undefined,
+    reference:
+      parsedPatch.data.reference !== undefined ? parsedPatch.data.reference : question.reference ?? undefined,
+    options:
+      parsedPatch.data.options ??
+      question.options.map((option) => ({ label: option.label, isCorrect: option.isCorrect })),
+  };
+  const validated = examQuestionSchema.safeParse(effective);
+  if (!validated.success) {
+    return {
+      ok: false,
+      status: 422,
+      message: validated.error.issues[0]?.message ?? 'داده‌های سؤال نامعتبر است',
+    };
+  }
+
+  const updated = await prisma.$transaction(async (tx) =>
+    tx.examQuestion.update({
+      where: { id: question.id },
+      data: {
+        prompt: validated.data.prompt,
+        type: validated.data.type,
+        score: validated.data.score,
+        explanation: validated.data.explanation || null,
+        reference: validated.data.type === 'short_text' ? validated.data.reference || null : null,
+        ...(parsedPatch.data.options !== undefined
+          ? {
+              // Options are replaced as a whole: their array positions are the stable meaning of a
+              // stored answer (selected indices), so partial edits are never allowed.
+              options: {
+                deleteMany: {},
+                create: validated.data.options.map((option, index) => ({
+                  label: option.label,
+                  isCorrect: option.isCorrect,
+                  position: index,
+                })),
+              },
+            }
+          : {}),
+      },
+      include: { options: { orderBy: [{ position: 'asc' }, { id: 'asc' }] } },
+    }),
+  );
+
+  return { ok: true, examId: exam.id, question: questionView(updated, true, answeredCount > 0) };
 }
 
 export interface ParticipantExamSummary {

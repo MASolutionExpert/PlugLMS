@@ -4,7 +4,7 @@ import { authorize } from '@/lib/auth-guard';
 import { errorResponse, requestMeta } from '@/lib/http';
 import { logAudit } from '@/lib/audit';
 import { parseBody, examQuestionSchema } from '@/lib/validation';
-import { getExamView, parseExamViewOptions } from '@/lib/exams';
+import { getExamView, parseExamViewOptions, updateExamQuestion } from '@/lib/exams';
 
 /** The exam of a course must exist before questions can be authored. */
 async function examOfCourse(courseId: number) {
@@ -94,6 +94,34 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     questionsPage: exam.questionsPage,
     archivedQuestionsPage: exam.archivedQuestionsPage,
   });
+}
+
+/** PATCH /api/courses/[id]/exam/questions?questionId=... — edit a question or its key (exams.manage) */
+export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
+  const guard = authorize(request, 'exams.manage');
+  if (!guard.ok) return guard.response;
+
+  const { id } = await context.params;
+  const courseId = Number(id);
+  if (!Number.isInteger(courseId) || courseId <= 0) return errorResponse('شناسه دوره نامعتبر است');
+
+  const raw = request.nextUrl.searchParams.get('questionId') ?? '';
+  const questionId = Number(raw);
+  if (!Number.isInteger(questionId) || questionId <= 0) return errorResponse('شناسه سؤال نامعتبر است');
+
+  const result = await updateExamQuestion(courseId, questionId, await request.json().catch(() => null));
+  if (!result.ok) return errorResponse(result.message, result.status);
+
+  await logAudit({
+    userId: guard.auth.sub,
+    action: 'update_exam_question',
+    entity: 'exam',
+    entityId: result.examId,
+    meta: { courseId, questionId, type: result.question.type },
+    ...requestMeta(request),
+  });
+
+  return NextResponse.json({ item: result.question });
 }
 
 /** DELETE /api/courses/[id]/exam/questions?questionId=... — remove a question (exams.manage) */

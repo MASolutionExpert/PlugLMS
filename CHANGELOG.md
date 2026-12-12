@@ -5,6 +5,21 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
+## [0.2.1-alpha.11] — installer 2.3.7: exam question editing, answer key, and exam settings
+
+### Added
+- Exam panel: questions can now be edited through a shared create/edit modal
+  (`PATCH /api/courses/[id]/exam/questions?questionId=`). When a question
+  already has recorded answers, its structural fields (type, options, and
+  reference answer) are locked server-side with 409; the prompt, the score,
+  and the explanation stay editable.
+- Question table: new answer-key column (correct options or the reference
+  answer) and an orange tag for questions with recorded answers.
+- Exam settings modal: title, description, duration in minutes, maximum
+  score, attempt limit, status, and question shuffling, saved via
+  `PATCH /api/courses/[id]/exam`.
+- Course report: the average exam percentage is now shown in the summary.
+
 ## [0.2.1-alpha.10] — installer 2.3.6: test coverage for the install password-sync path
 
 ### Tests

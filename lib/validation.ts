@@ -237,6 +237,31 @@ export const examAnswerSchema = z.object({
   text: z.string().trim().max(500).optional().or(z.literal('')),
 });
 
+/**
+ * Partial edit of an exam question (PATCH). Every field is optional; the route merges the patch
+ * onto the current question and validates the effective state with {@link examQuestionSchema}, so
+ * the create rules (option count, correct-answer count, reference) have one single source of truth.
+ */
+export const examQuestionUpdateSchema = z.object({
+  prompt: z
+    .string()
+    .trim()
+    .min(3, 'متن سؤال باید حداقل ۳ کاراکتر باشد')
+    .max(1000, 'متن سؤال بیش از حد طولانی است')
+    .optional(),
+  type: examQuestionType.optional(),
+  score: questionScore.optional(),
+  explanation: z.string().trim().max(500, 'توضیح بیش از حد طولانی است').optional().or(z.literal('')),
+  reference: z
+    .string()
+    .trim()
+    .min(1, 'پاسخ مرجع سؤال کوتاه الزامی است')
+    .max(300, 'پاسخ مرجع بیش از حد طولانی است')
+    .optional()
+    .or(z.literal('')),
+  options: z.array(optionSchema).max(10, 'حداکثر ۱۰ گزینه مجاز است').optional(),
+});
+
 export const submitExamAttemptSchema = z.object({
   attemptId: z.number().int().positive('شناسه تلاش آزمون نامعتبر است'),
   answers: z.array(examAnswerSchema).max(200, 'پاسخ‌های ارسالی بیش از حد مجاز است'),
