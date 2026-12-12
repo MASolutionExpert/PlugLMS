@@ -16,6 +16,13 @@ project owner and cannot be changed without their approval.
    immediately; a change is not delivered until its Prerelease exists.
 3. The project owner installs and tests the Prerelease on the **real server** and gives approval.
 4. Only after the owner approves, that version is recorded and published as **Stable/Latest**.
+   "Recording the Stable version" is a **roll-up**: the new Stable version (the number the
+   Prerelease line carries, next SemVer step from the previous Stable) gets one `CHANGELOG.md`
+   section that **summarizes every change since the previous Stable release** — all Prerelease
+   entries of the line combined, including the newest one — and is published as a non-prerelease
+   GitHub release, tagged on the Stable changelog commit, with the same summary as its body.
+   The Stable entry is never a copy of the last Prerelease's notes. With the Stable recorded,
+   the cycle restarts: the next changes land as Prereleases of the following version.
 5. Versioning follows [SemVer](https://semver.org/): breaking change → Major, new feature → Minor,
    fix → Patch.
 6. Every release records a **brief entry in `CHANGELOG.md`** (in English, newest first, one section

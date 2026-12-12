@@ -7,9 +7,56 @@ From now on, every release adds a brief entry to this file. Standalone
 
 ## [0.2.1] — Stable
 
-First stable release of the 0.2.1 line, published from the owner-approved
-`v0.2.1-alpha.15` content (tested on a real server). Identical to alpha.15; CI
-builds the `0.2.1` and `latest` images.
+Stable roll-up of the whole 0.2.1 line: it summarizes every change from
+`v0.2.0` through the owner-approved `v0.2.1-alpha.15` (15 prereleases, each
+released and tested as it landed). CI builds the `0.2.1` and `latest` images
+from the green release tag.
+
+### Added
+- Courses: a «تکرار» (duplicate) action copies a course as a reusable template
+  — capacity, schedule, exam draft with its questions, and a fresh PlugNmeet
+  room; course participants are intentionally not copied.
+- Participants tab: «افزودن از دیتابیس» adds existing users found by a search
+  over name, national ID or phone (Persian/Arabic digits normalized), without
+  re-entering their details.
+- Users: national ID (کد ملی) with the official mod-11 checksum, unique
+  system-wide; live user search (`GET /api/users?q=`); Excel bulk enrollment
+  of up to 1000 participants (phone, national ID, full name) in one
+  transaction.
+- Staff/participants split: a dedicated «کارمندان» tab for operators and
+  admins, user hard-delete with self-delete and super-admin guards, and
+  server-side limits so operators manage participants only.
+- Course page: «حضور غیاب» and «نمرات» tabs with CSV/XLSX exports, backed by
+  the real presence duration recorded from PlugNmeet join/leave webhooks.
+- Exams: question editing with structural locking once answers are recorded,
+  an answer-key column, and an exam settings modal.
+- Report tab: overview-only view with three minimal ring charts (attendance,
+  grading, average percentage); the detailed CSV/XLSX exports stay unchanged.
+- Installer (`pluglms-deploy`): the `db` command family (backup, restore,
+  list, status, health, doctor, migrate), `uninstall`, and `mirrors` for
+  servers where Docker Hub/ghcr.io are slow or blocked; releases ship
+  `deploy.sh` as a release asset.
+
+### Changed
+- Full UI/UX rebuild: responsive dashboard shell (desktop sidebar, mobile
+  drawer), sticky headers, self-hosted Vazirmatn font, and a design-token
+  theme (RTL, fa-IR) across every panel and page.
+- Exam tab shows one aggregate status card (attempts, participants, weighted
+  average) instead of listing per-user attempts.
+- Installer hardened: free-disk preflight before pulls, configuration recovery
+  after a truncated `.env`, install heals a lost database password (P1000),
+  self-update verifies the installed script, pull retries with tag rollback,
+  pending-update detection from the running tag, and test coverage for the
+  install password-sync path.
+- Release notes consolidated into this `CHANGELOG.md`; installer contract
+  tests keep the `.env` template and the compose map in sync.
+
+### Fixed
+- Installer unblocked after failed updates (a failed pull rolls the image tag
+  back; `status` shows the tag the server actually runs).
+- `db doctor` no longer misreads checks from compose stderr noise, and its
+  exit code follows its contract again.
+- Panel headers on mobile no longer clip their content.
 
 ## [0.2.1-alpha.15] — participant search, exam/report overview, course duplicate
 
@@ -100,7 +147,7 @@ builds the `0.2.1` and `latest` images.
   the extended attendance write path (re-join, duplicate leave, open-segment
   math, legacy rows).
 
-
+## [0.2.1-alpha.12] — installer 2.3.8: national ID, user search, and Excel bulk enrollment
 
 ### Added
 - National ID (کد ملی) on users: the create-user popup in both the
@@ -138,7 +185,7 @@ builds the `0.2.1` and `latest` images.
   normalization and import transaction, and the Excel parsing (Persian
   digits, stripped leading zeros, rich-text cells, row limit).
 
-
+## [0.2.1-alpha.11] — installer 2.3.7: exam question editing, answer key, and exam settings
 
 ### Added
 - Exam panel: questions can now be edited through a shared create/edit modal
