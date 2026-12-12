@@ -63,6 +63,20 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     if (phoneTaken) return errorResponse('این شماره قبلاً ثبت شده است', 409);
   }
 
+  // The national ID is a unique identity across the system: a PATCH may set it (when the user has
+  // none yet) but never overwrite one, and the field is cleared only by explicit intent.
+  let nationalId: string | undefined;
+  if (parsed.data.nationalId !== undefined) {
+    if (existing.nationalId && existing.nationalId !== parsed.data.nationalId) {
+      return errorResponse('کد ملی ثبت‌شده قابل تغییر نیست', 409);
+    }
+    nationalId = parsed.data.nationalId || undefined;
+    if (nationalId) {
+      const nidTaken = await prisma.user.findFirst({ where: { nationalId, id: { not: userId } } });
+      if (nidTaken) return errorResponse('این کد ملی قبلاً ثبت شده است', 409);
+    }
+  }
+
   let roles = null;
   if (parsed.data.roleNames) {
     roles = await prisma.role.findMany({ where: { name: { in: parsed.data.roleNames } } });
@@ -81,6 +95,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     data: {
       fullName: parsed.data.fullName,
       phone,
+      nationalId,
       isActive: parsed.data.isActive,
       username: parsed.data.username === '' ? null : parsed.data.username,
       password: passwordHash,

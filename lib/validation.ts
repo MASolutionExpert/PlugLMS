@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidIranNationalId, normalizeNationalId } from './shared';
 
 /**
  * Request validation schemas. Validation messages are user-facing, so they stay Persian
@@ -15,6 +16,20 @@ const fullName = z
 
 const phone = z.string().trim().min(1, 'شماره موبایل لازم است');
 
+/**
+ * Iranian national ID (کد ملی). Optional at the API level (legacy accounts and the phone-only
+ * import have none), but validated with the official checksum when present. The stored shape is
+ * the plain 10-digit string with its leading zeros.
+ */
+const nationalId = z
+  .string()
+  .trim()
+  .max(20, 'کد ملی بیش از حد طولانی است')
+  .refine((value) => value === '' || isValidIranNationalId(value), {
+    message: 'کد ملی واردشده معتبر نیست',
+  })
+  .transform((value) => (value === '' ? undefined : normalizeNationalId(value).padStart(10, '0')));
+
 const optionalDate = z
   .string()
   .trim()
@@ -26,6 +41,7 @@ export const createUserSchema = z
   .object({
     fullName,
     phone,
+    nationalId: nationalId.optional(),
     username: z.string().trim().min(3, 'نام کاربری حداقل ۳ کاراکتر است').max(50).optional().or(z.literal('')),
     password: z.string().min(8, 'رمز عبور باید حداقل ۸ کاراکتر باشد').max(72).optional().or(z.literal('')),
     roleNames: z.array(z.enum(ASSIGNABLE_ROLES)).min(1, 'حداقل یک نقش لازم است'),
@@ -38,6 +54,7 @@ export const createUserSchema = z
 export const updateUserSchema = z.object({
   fullName: fullName.optional(),
   phone: z.string().trim().max(20).optional().or(z.literal('')),
+  nationalId: nationalId.optional(),
   isActive: z.boolean().optional(),
   username: z.string().trim().min(3).max(50).optional().or(z.literal('')),
   password: z.string().min(8, 'رمز عبور باید حداقل ۸ کاراکتر باشد').max(72).optional().or(z.literal('')),
@@ -75,12 +92,35 @@ export const updateCourseSchema = z
     path: ['endsAt'],
   });
 
-export const addParticipantsSchema = z.object({
-  text: z.string().trim().min(1, 'فهرست شماره‌ها خالی است').max(20000, 'فهرست شماره‌ها بیش از حد بزرگ است'),
+/** One participant row of a roster (single popup or Excel import): phone, national ID, full name. */
+export const rosterEntrySchema = z.object({
+  phone: z.string().trim().min(1, 'شماره موبایل لازم است').max(20),
+  nationalId: z
+    .string()
+    .trim()
+    .max(20, 'کد ملی بیش از حد طولانی است')
+    .refine((value) => value === '' || isValidIranNationalId(value), { message: 'کد ملی واردشده معتبر نیست' })
+    .optional()
+    .or(z.literal('')),
+  fullName: z
+    .string()
+    .trim()
+    .min(3, 'نام کامل باید حداقل ۳ کاراکتر باشد')
+    .max(120, 'نام کامل بیش از حد طولانی است')
+    .optional()
+    .or(z.literal('')),
 });
 
 /**
- * Rotate the join link of one participant. A join link is one-time and time-limited, so the
+ * POST /api/courses/[id]/participants accepts two shapes: the legacy pasted phone list ({ text })
+ * and structured rows ({ entries }) that carry name and national ID per participant.
+ */
+export const addParticipantsSchema = z.union([
+  z.object({ text: z.string().trim().min(1, 'فهرست شماره‌ها خالی است').max(20000, 'فهرست شماره‌ها بیش از حد بزرگ است') }),
+  z.object({ entries: z.array(rosterEntrySchema).min(1, 'فهرست شرکت‌کنندگان خالی است').max(1000, 'حداکثر ۱۰۰۰ ردیف در هر بار') }),
+]);
+
+/** Rotate the join link of one participant. A join link is one-time and time-limited, so the
  * operator needs to replace a link that was used, expired, or handed to the wrong person.
  */
 export const rotateJoinLinkSchema = z.object({

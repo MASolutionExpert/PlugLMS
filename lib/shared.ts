@@ -5,12 +5,7 @@
  */
 export function normalizePhone(input: string): string {
   if (!input) return '';
-  // Persian / Arabic digits to Latin
-  const fa = '۰۱۲۳۴۵۶۷۸۹';
-  const ar = '٠١٢٣٤٥٦٧٨٩';
-  let s = String(input).trim().replace(/[۰-۹]/g, (d) => String(fa.indexOf(d)));
-  s = s.replace(/[٠-٩]/g, (d) => String(ar.indexOf(d)));
-  s = s.replace(/[^0-9+]/g, '');
+  let s = normalizeDigits(input).replace(/[^0-9+]/g, '');
   // Country prefix
   if (s.startsWith('+98')) s = '0' + s.slice(3);
   else if (s.startsWith('0098')) s = '0' + s.slice(4);
@@ -29,6 +24,43 @@ export function displayPhone(dbPhone: string): string {
 /** Validate an Iranian mobile number (after normalization it must be 10 digits without a leading zero) */
 export function isValidIranMobile(input: string): boolean {
   return /^9[0-9]{9}$/.test(normalizePhone(input));
+}
+
+/** Persian / Arabic digits to Latin digits (everything else is kept). */
+export function normalizeDigits(input: string): string {
+  const fa = '۰۱۲۳۴۵۶۷۸۹';
+  const ar = '٠١٢٣٤٥٦٧٨٩';
+  return String(input ?? '')
+    .replace(/[۰-۹]/g, (d) => String(fa.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String(ar.indexOf(d)));
+}
+
+/**
+ * Normalize an Iranian national ID (کد ملی): Persian/Arabic digits to Latin, then only digits.
+ * Storage/search shape is the plain 10-digit string (leading zeros are significant).
+ */
+export function normalizeNationalId(input: string): string {
+  return normalizeDigits(input).replace(/[^0-9]/g, '');
+}
+
+/**
+ * Validate an Iranian national ID against the official checksum (mod 11):
+ * sum(digit[i] × (10 − i)) for i = 0..8, remainder r; check digit must equal r when r < 2,
+ * otherwise 11 − r. Codes typed into Excel lose their leading zeros, so an 8–9 digit value is
+ * padded to 10 before validation — the checksum still gates the result.
+ */
+export function isValidIranNationalId(input: string): boolean {
+  let digits = normalizeNationalId(input);
+  if (digits.length === 8 || digits.length === 9) digits = digits.padStart(10, '0');
+  if (!/^\d{10}$/.test(digits)) return false;
+  if (/^(\d)\1{9}$/.test(digits)) return false; // all ten digits identical
+  const sum = digits
+    .slice(0, 9)
+    .split('')
+    .reduce((acc, digit, index) => acc + Number(digit) * (10 - index), 0);
+  const remainder = sum % 11;
+  const check = Number(digits[9]);
+  return check === (remainder < 2 ? remainder : 11 - remainder);
 }
 
 /** Base system roles (RBAC from the root) */

@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { authorize } from '@/lib/auth-guard';
 import { errorResponse, requestMeta } from '@/lib/http';
 import { logAudit } from '@/lib/audit';
 import { createUserSchema, parseBody } from '@/lib/validation';
-import { displayPhone, isValidIranMobile, normalizePhone } from '@/lib/shared';
+import { displayPhone, isValidIranMobile, normalizeNationalId, normalizePhone } from '@/lib/shared';
 
 /**
  * GET /api/users — list users (users.manage only).
@@ -13,6 +14,10 @@ import { displayPhone, isValidIranMobile, normalizePhone } from '@/lib/shared';
  * `?scope=staff` lists only operators/admins (SUPER_ADMIN + ADMIN roles); it is reserved
  * for the super admin. `?scope=participants` (the default) lists plain participants only.
  * An operator therefore never receives staff rows from the API, even when calling it directly.
+ *
+ * `?q=` is the users-panel quick search: a fragment of the name, username, phone or national ID.
+ * Persian/Arabic digits are normalized, and a national ID searched without its leading zeros
+ * still matches (Excel strips those zeros when codes are typed elsewhere).
  */
 export async function GET(request: NextRequest) {
   const guard = authorize(request, 'users.manage');
@@ -25,17 +30,37 @@ export async function GET(request: NextRequest) {
   }
 
   const staffRoleNames = ['SUPER_ADMIN', 'ADMIN'];
-  const where = scope === 'staff'
-    ? { roles: { some: { role: { name: { in: staffRoleNames } } } } }
-    : {
-        AND: [
-          { roles: { some: { role: { name: 'PARTICIPANT' } } } },
-          { roles: { none: { role: { name: { in: staffRoleNames } } } } },
-        ],
-      };
+  const filters: Prisma.UserWhereInput[] = scope === 'staff'
+    ? [{ roles: { some: { role: { name: { in: staffRoleNames } } } } }]
+    : [
+        { roles: { some: { role: { name: 'PARTICIPANT' } } } },
+        { roles: { none: { role: { name: { in: staffRoleNames } } } } },
+      ];
+
+  const rawQuery = (request.nextUrl.searchParams.get('q') ?? '').trim();
+  if (rawQuery) {
+    const latin = normalizeNationalId(rawQuery); // Persian/Arabic digits → Latin, keeps other chars
+    const or: Prisma.UserWhereInput[] = [
+      { fullName: { contains: rawQuery, mode: 'insensitive' } },
+      { username: { contains: rawQuery, mode: 'insensitive' } },
+    ];
+    if (/\d/.test(latin)) {
+      const digits = latin.replace(/[^0-9]/g, '');
+      const variants = new Set<string>();
+      variants.add(digits);
+      if (digits.startsWith('0')) variants.add(digits.slice(1));
+      if (digits.startsWith('9') && digits.length === 10) variants.add(`0${digits}`);
+      if (digits.startsWith('98') && digits.length === 12) variants.add(`0${digits.slice(2)}`);
+      variants.delete('');
+      for (const candidate of variants) or.push({ phone: { contains: candidate } });
+      // National IDs are stored with their leading zeros; match without them too.
+      or.push({ nationalId: { contains: digits.replace(/^0+/, '') } });
+    }
+    filters.push({ OR: or });
+  }
 
   const items = await prisma.user.findMany({
-    where,
+    where: { AND: filters },
     include: { roles: { include: { role: true } } },
     orderBy: { createdAt: 'desc' },
     take: 200,
@@ -47,6 +72,7 @@ export async function GET(request: NextRequest) {
       fullName: user.fullName,
       phone: displayPhone(user.phone),
       username: user.username,
+      nationalId: user.nationalId,
       isActive: user.isActive,
       lastLoginAt: user.lastLoginAt,
       roles: user.roles.map((r) => ({ name: r.role.name, nameFa: r.role.nameFa })),
@@ -79,6 +105,12 @@ export async function POST(request: NextRequest) {
   const exists = await prisma.user.findUnique({ where: { phone } });
   if (exists) return errorResponse('این شماره قبلاً ثبت شده است', 409);
 
+  const nationalId = parsed.data.nationalId || null;
+  if (nationalId) {
+    const nidTaken = await prisma.user.findUnique({ where: { nationalId } });
+    if (nidTaken) return errorResponse('این کد ملی قبلاً ثبت شده است', 409);
+  }
+
   if (parsed.data.username) {
     const usernameTaken = await prisma.user.findUnique({ where: { username: parsed.data.username } });
     if (usernameTaken) return errorResponse('این نام کاربری قبلاً استفاده شده است', 409);
@@ -93,6 +125,7 @@ export async function POST(request: NextRequest) {
     data: {
       fullName: parsed.data.fullName,
       phone,
+      nationalId,
       username: parsed.data.username || null,
       password: passwordHash,
       isActive: true,
@@ -105,7 +138,7 @@ export async function POST(request: NextRequest) {
     action: 'create_user',
     entity: 'user',
     entityId: user.id,
-    meta: { roles: parsed.data.roleNames },
+    meta: { roles: parsed.data.roleNames, nationalIdSet: !!nationalId },
     ...requestMeta(request),
   });
 

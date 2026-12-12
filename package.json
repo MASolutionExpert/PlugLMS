@@ -29,6 +29,7 @@
     "axios": "1.22.0",
     "bcryptjs": "2.4.3",
     "dayjs": "1.11.23",
+    "exceljs": "^4.4.0",
     "jsonwebtoken": "9.0.3",
     "next": "16.5.0",
     "react": "19.3.1",

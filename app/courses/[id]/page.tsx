@@ -7,24 +7,33 @@ import {
   Button,
   Card,
   Descriptions,
-  Input,
+  Modal,
   Select,
   Space,
   Table,
   Tabs,
   Tag,
   Typography,
+  Upload,
   message,
 } from 'antd';
-import { ArrowRightOutlined, LinkOutlined, ReloadOutlined, UserAddOutlined } from '@ant-design/icons';
+import {
+  ArrowRightOutlined,
+  FileExcelOutlined,
+  InboxOutlined,
+  LinkOutlined,
+  ReloadOutlined,
+  TeamOutlined,
+  UserAddOutlined,
+} from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '@/lib/api-client';
 import { can } from '@/lib/session';
 import ExamPanel from '@/components/ExamPanel';
 import ReportPanel from '@/components/ReportPanel';
+import UserFormModal, { UserFormValues } from '@/components/UserFormModal';
 
 const { Title, Text } = Typography;
-const { TextArea } = Input;
 
 interface Participant {
   userId: number;
@@ -56,10 +65,24 @@ interface JoinLink {
   status: 'active' | 'expired' | 'used';
 }
 
+interface ImportOutcome {
+  added: number;
+  alreadyInCourse: number;
+  usersCreated: number;
+  usersEnriched: number;
+  duplicates: number;
+  rowErrors: { row: number; reason: string }[];
+  total: number;
+}
+
 const fmt = (value: string | null) => (value ? dayjs(value).format('YYYY/MM/DD HH:mm') : '—');
 
 function apiErrorMessage(error: unknown, fallback: string): string {
   return (error as { response?: { data?: { error?: string } } })?.response?.data?.error || fallback;
+}
+
+function importSummaryText(outcome: ImportOutcome): string {
+  return `افزوده شد: ${outcome.added} — کاربر جدید: ${outcome.usersCreated} — قبلاً عضو بودند: ${outcome.alreadyInCourse}`;
 }
 
 export default function CoursePage() {
@@ -70,8 +93,11 @@ export default function CoursePage() {
   const [course, setCourse] = useState<CourseDetail | null>(null);
   const [links, setLinks] = useState<JoinLink[]>([]);
   const [loading, setLoading] = useState(false);
-  const [text, setText] = useState('');
-  const [importing, setImporting] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkFile, setBulkFile] = useState<File | null>(null);
+  const [bulkUploading, setBulkUploading] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
   const [savingStatus, setSavingStatus] = useState(false);
   const [rotating, setRotating] = useState<string | null>(null);
@@ -97,32 +123,57 @@ export default function CoursePage() {
     void load();
   }, [load]);
 
-  const importParticipants = async () => {
-    if (!text.trim()) {
-      message.error('فهرست شماره‌ها را وارد کنید');
-      return;
-    }
-    setImporting(true);
+  /** Single participant: the same popup as user creation, writing through the shared roster path. */
+  const addParticipant = async (values: UserFormValues) => {
+    if (!courseId) return;
+    setAdding(true);
     try {
-      const { data } = await api.post<{
-        added: number;
-        alreadyInCourse: number;
-        usersCreated: number;
-        duplicates: number;
-        invalid: string[];
-      }>(`/api/courses/${courseId}/participants`, { text });
-      message.success(
-        `افزوده شد: ${data.added} — قبلاً عضو بودند: ${data.alreadyInCourse} — کاربر جدید: ${data.usersCreated}`,
-      );
-      if (data.invalid.length > 0) {
-        message.warning(`شماره‌های نامعتبر (${data.invalid.length}): ${data.invalid.slice(0, 5).join('، ')}`);
+      const { data } = await api.post<ImportOutcome>(`/api/courses/${courseId}/participants`, {
+        entries: [{ phone: values.phone, nationalId: values.nationalId, fullName: values.fullName }],
+      });
+      if (data.rowErrors.length > 0) {
+        message.error(data.rowErrors[0].reason);
+        return;
       }
-      setText('');
+      if (data.added === 0 && data.alreadyInCourse > 0) {
+        message.info('این کاربر قبلاً در دوره ثبت شده است');
+      } else {
+        message.success(importSummaryText(data));
+      }
+      setAddOpen(false);
       await load();
     } catch (error) {
-      message.error(apiErrorMessage(error, 'افزودن شرکت‌کنندگان ناموفق بود'));
+      message.error(apiErrorMessage(error, 'افزودن شرکت‌کننده ناموفق بود'));
+      throw error;
     } finally {
-      setImporting(false);
+      setAdding(false);
+    }
+  };
+
+  /** Bulk import: .xlsx with columns left→right: phone, national ID, full name. */
+  const importExcel = async () => {
+    if (!courseId) return;
+    if (!bulkFile) {
+      message.error('فایل اکسل را انتخاب کنید');
+      return;
+    }
+    setBulkUploading(true);
+    try {
+      const form = new FormData();
+      form.append('file', bulkFile);
+      const { data } = await api.post<ImportOutcome>(`/api/courses/${courseId}/participants/import`, form);
+      message.success(importSummaryText(data));
+      if (data.duplicates > 0) message.info(`${data.duplicates} ردیف تکراری نادیده گرفته شد`);
+      if (data.rowErrors.length > 0) {
+        message.warning(`ردیف‌های نامعتبر: ${data.rowErrors.length} — نمونه: ${data.rowErrors[0].reason}`);
+      }
+      setBulkOpen(false);
+      setBulkFile(null);
+      await load();
+    } catch (error) {
+      message.error(apiErrorMessage(error, 'ثبت گروهی ناموفق بود'));
+    } finally {
+      setBulkUploading(false);
     }
   };
 
@@ -289,22 +340,21 @@ export default function CoursePage() {
             label: 'شرکت‌کنندگان',
             children: (
               <Space direction="vertical" style={{ width: '100%' }} size="middle">
-                <Card title="افزودن شرکت‌کننده با شماره موبایل">
-                  <Space direction="vertical" style={{ width: '100%' }}>
+                <Card title="ورود شرکت‌کنندگان به دوره">
+                  <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                    <Space wrap>
+                      <Button type="primary" icon={<UserAddOutlined />} onClick={() => setAddOpen(true)}>
+                        افزودن کاربر
+                      </Button>
+                      <Button icon={<TeamOutlined />} onClick={() => setBulkOpen(true)}>
+                        افزودن گروهی
+                      </Button>
+                    </Space>
                     <Text type="secondary">
-                      شماره‌ها را با کاما، فاصله یا خط جدید جدا کنید؛ خروجی اکسل را به‌صورت ستون شماره بچسبانید. هر شماره یک
-                      لینک ورود اختصاصی می‌گیرد.
+                      برای افزودن تکی، از دکمه «افزودن کاربر» استفاده کنید (همان فرم ایجاد کاربر: نام، شماره موبایل و کد
+                      ملی). برای ثبت گروهی، فایل اکسل با سه ستون از چپ به راست — شماره، کد ملی، نام نام خانوادگی — را از
+                      طریق «افزودن گروهی» بارگذاری کنید. به هر شرکت‌کننده یک لینک ورود اختصاصی داده می‌شود.
                     </Text>
-                    <TextArea
-                      rows={4}
-                      value={text}
-                      onChange={(event) => setText(event.target.value)}
-                      placeholder={'09123456789\n09351112233, 09901234567'}
-                      dir="ltr"
-                    />
-                    <Button type="primary" icon={<UserAddOutlined />} loading={importing} onClick={importParticipants}>
-                      افزودن به دوره
-                    </Button>
                   </Space>
                 </Card>
 
@@ -328,6 +378,60 @@ export default function CoursePage() {
             : []),
         ]}
       />
+
+      <UserFormModal
+        open={addOpen}
+        title="افزودن کاربر به دوره"
+        okText="افزودن به دوره"
+        confirmLoading={adding}
+        variant="participant"
+        onOk={addParticipant}
+        onCancel={() => setAddOpen(false)}
+      />
+
+      <Modal
+        title={
+          <Space>
+            <FileExcelOutlined style={{ color: '#1a7f37' }} />
+            افزودن گروهی با فایل اکسل
+          </Space>
+        }
+        open={bulkOpen}
+        onCancel={() => {
+          setBulkOpen(false);
+          setBulkFile(null);
+        }}
+        onOk={() => void importExcel()}
+        okText="ثبت گروهی"
+        cancelText="انصراف"
+        okButtonProps={{ disabled: !bulkFile }}
+        confirmLoading={bulkUploading}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Alert
+            type="info"
+            showIcon
+            message="ستون‌های فایل، از چپ به راست: ۱) شماره موبایل ۲) کد ملی ۳) نام نام خانوادگی"
+            description="ردیف اول می‌تواند عنوان ستون‌ها باشد. کد ملی باید معتبر و ۱۰ رقمی باشد؛ اگر با صفر شروع می‌شود، ستون را متنی کنید یا صفرها را بنویسید."
+          />
+          <Upload.Dragger
+            accept=".xlsx"
+            maxCount={1}
+            beforeUpload={(file) => {
+              setBulkFile(file);
+              return false;
+            }}
+            onRemove={() => setBulkFile(null)}
+            fileList={bulkFile ? [{ uid: 'bulk', name: bulkFile.name, status: 'done' as const }] : []}
+          >
+            <p className="ant-upload-drag-icon">
+              <InboxOutlined />
+            </p>
+            <p className="ant-upload-text">فایل اکسل (xlsx.) را بکشید و رها کنید یا کلیک کنید</p>
+            <p className="ant-upload-hint">حداکثر ۵ مگابایت — حداکثر ۱۰۰۰ ردیف در هر بار</p>
+          </Upload.Dragger>
+        </Space>
+      </Modal>
       </div>
     </div>
   );

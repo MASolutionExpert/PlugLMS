@@ -5,7 +5,45 @@ All notable changes to PlugLMS and its installer are recorded here, newest first
 From now on, every release adds a brief entry to this file. Standalone
 `RELEASE_NOTES_*.md` files are no longer used.
 
-## [0.2.1-alpha.11] — installer 2.3.7: exam question editing, answer key, and exam settings
+## [0.2.1-alpha.12] — installer 2.3.8: national ID, user search, and Excel bulk enrollment
+
+### Added
+- National ID (کد ملی) on users: the create-user popup in both the
+  super-admin and operator panels now has a national ID field validated with
+  the official Iranian mod-11 checksum (Persian/Arabic digits accepted,
+  8–9-digit IDs padded with the leading zero, ten identical digits
+  rejected). The field is stored as `User.nationalId`, unique across the
+  whole system, so it can serve as the user identifier. A manual SQL
+  migration is provided in `prisma/migrations/20261212120000_users_national_id`.
+- API: `POST /api/users` and `PATCH /api/users/[id]` accept an optional
+  `nationalId` (checksum-enforced when present). Registering an ID that
+  already belongs to another user returns 409 «این کد ملی قبلاً ثبت شده
+  است»; a registered ID cannot be changed later (409). Enriching a legacy
+  placeholder user (name = phone number) with a real name and ID is allowed.
+- User search: a fast, live search box in the users panel (both panels)
+  matches the national ID, the name, the phone number, or any fragment of
+  these. Search runs server-side (`GET /api/users?q=`) with a 300 ms client
+  debounce.
+- Course participants: the exact same user-input popup is now used on each
+  course page — «افزودن کاربر» opens the shared form and creates/inserts the
+  participant, and a new «افزودن گروهی» button opens an Excel upload
+  (ExcelJS, up to 1000 rows) with a three-column layout from left to right:
+  phone, national ID, full name. Rows are validated and normalized, the
+  batch is written in one transaction, and the response reports per-row
+  errors, duplicates, users created, and memberships added.
+- Roster import engine (`lib/course-participants.ts`): deduplicates rows,
+  rejects national-ID conflicts per row without aborting the batch, creates
+  missing users, fills in the real name/national ID for placeholder users,
+  grants the PARTICIPANT role, issues join links, and enrolls every
+  imported user — including the users the same transaction just created
+  (fixed: newly created users were previously not enrolled).
+
+### Tests
+- New suites for the national ID checksum/normalization, the roster
+  normalization and import transaction, and the Excel parsing (Persian
+  digits, stripped leading zeros, rich-text cells, row limit).
+
+
 
 ### Added
 - Exam panel: questions can now be edited through a shared create/edit modal

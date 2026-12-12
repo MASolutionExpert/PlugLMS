@@ -53,6 +53,10 @@ model User {
   id          Int       @id @default(autoincrement())
   fullName    String    @map("full_name")
   phone       String    @unique @map("phone") // DB shape without leading zero — 9xxxxxxxxx
+  // Iranian national ID (کد ملی): the unique natural identifier of a user. Nullable because the
+  // pre-existing accounts (seeded staff, legacy phone-only imports) have none; the unique index
+  // ignores NULLs, so those rows stay valid until a real national ID is set.
+  nationalId  String?   @unique @map("national_id") // exactly 10 digits, leading zeros kept
   username    String?   @unique // operator / super admin only (username + password login)
   email       String?   @unique
   password    String?   // operator / super admin only; bcrypt hash

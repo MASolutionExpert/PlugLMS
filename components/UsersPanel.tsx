@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Typography, message } from 'antd';
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Button, Input, Popconfirm, Space, Switch, Table, Tag, Typography, message } from 'antd';
+import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '@/lib/api-client';
+import UserFormModal, { UserFormValues } from '@/components/UserFormModal';
 
 const { Text } = Typography;
 
@@ -12,6 +13,7 @@ export interface UserRow {
   fullName: string;
   phone: string;
   username: string | null;
+  nationalId: string | null;
   isActive: boolean;
   roles: { name: string; nameFa: string }[];
 }
@@ -19,11 +21,10 @@ export interface UserRow {
 /** 'staff' lists operators/admins (super admin only); 'participants' lists plain users. */
 export type UsersScope = 'staff' | 'participants';
 
-const COPY: Record<UsersScope, { hint: string; add: string; singular: string; created: string; updated: string; deleted: string }> = {
+const COPY: Record<UsersScope, { hint: string; add: string; created: string; updated: string; deleted: string }> = {
   staff: {
     hint: 'اپراتورها و مدیران سامانه',
     add: 'افزودن کارمند',
-    singular: 'کارمند',
     created: 'کارمند ایجاد شد',
     updated: 'کارمند به‌روزرسانی شد',
     deleted: 'کارمند حذف شد',
@@ -31,7 +32,6 @@ const COPY: Record<UsersScope, { hint: string; add: string; singular: string; cr
   participants: {
     hint: 'کاربران سازمانی',
     add: 'افزودن کاربر',
-    singular: 'کاربر',
     created: 'کاربر ایجاد شد',
     updated: 'کاربر به‌روزرسانی شد',
     deleted: 'کاربر حذف شد',
@@ -48,21 +48,32 @@ export default function UsersPanel({ scope }: { scope: UsersScope }) {
   const [rows, setRows] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UserRow | null>(null);
-  const [form] = Form.useForm();
+  const [formKey, setFormKey] = useState(0);
+
+  // Quick search: name / username / phone / national ID, matched server-side; the input is
+  // debounced so typing stays smooth and only one request per pause goes out.
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await api.get<{ items: UserRow[] }>(`/api/users?scope=${scope}`);
+      const params = new URLSearchParams({ scope });
+      if (debouncedQuery) params.set('q', debouncedQuery);
+      const { data } = await api.get<{ items: UserRow[] }>(`/api/users?${params.toString()}`);
       setRows(data.items);
     } catch (error) {
       message.error(apiError(error, 'بارگذاری فهرست ناموفق بود'));
     } finally {
       setLoading(false);
     }
-  }, [scope]);
+  }, [scope, debouncedQuery]);
 
   useEffect(() => {
     void load();
@@ -70,24 +81,17 @@ export default function UsersPanel({ scope }: { scope: UsersScope }) {
 
   const openCreate = () => {
     setEditing(null);
-    form.resetFields();
-    setCreateOpen(true);
+    setFormKey((key) => key + 1);
+    setModalOpen(true);
   };
 
   const openEdit = (row: UserRow) => {
     setEditing(row);
-    form.resetFields();
-    form.setFieldsValue({
-      fullName: row.fullName,
-      phone: row.phone,
-      username: row.username ?? undefined,
-      password: undefined,
-    });
-    setCreateOpen(true);
+    setFormKey((key) => key + 1);
+    setModalOpen(true);
   };
 
-  const submit = async () => {
-    const values = await form.validateFields();
+  const submit = async (values: UserFormValues) => {
     setSaving(true);
     try {
       if (editing) {
@@ -95,6 +99,7 @@ export default function UsersPanel({ scope }: { scope: UsersScope }) {
           fullName: values.fullName,
           phone: values.phone,
         };
+        if (values.nationalId) payload.nationalId = values.nationalId;
         if (isStaff) {
           payload.username = values.username;
           if (values.password) payload.password = values.password;
@@ -103,17 +108,24 @@ export default function UsersPanel({ scope }: { scope: UsersScope }) {
         message.success(copy.updated);
       } else {
         const payload = isStaff
-          ? { fullName: values.fullName, phone: values.phone, username: values.username, password: values.password, roleNames: ['ADMIN'] }
-          : { fullName: values.fullName, phone: values.phone, roleNames: ['PARTICIPANT'] };
+          ? {
+              fullName: values.fullName,
+              phone: values.phone,
+              nationalId: values.nationalId,
+              username: values.username,
+              password: values.password,
+              roleNames: ['ADMIN'],
+            }
+          : { fullName: values.fullName, phone: values.phone, nationalId: values.nationalId, roleNames: ['PARTICIPANT'] };
         await api.post('/api/users', payload);
         message.success(copy.created);
       }
-      setCreateOpen(false);
+      setModalOpen(false);
       setEditing(null);
-      form.resetFields();
       await load();
     } catch (error) {
       message.error(apiError(error, editing ? 'ذخیره تغییرات ناموفق بود' : 'ایجاد ناموفق بود'));
+      throw error;
     } finally {
       setSaving(false);
     }
@@ -142,6 +154,16 @@ export default function UsersPanel({ scope }: { scope: UsersScope }) {
   const columns = [
     { title: '#', dataIndex: 'id', width: 60 },
     { title: 'نام کامل', dataIndex: 'fullName' },
+    {
+      title: 'شماره موبایل',
+      dataIndex: 'phone',
+      render: (phone: string) => <span dir="ltr">{phone}</span>,
+    },
+    {
+      title: 'کد ملی',
+      dataIndex: 'nationalId',
+      render: (nationalId: string | null) => <span dir="ltr">{nationalId || '—'}</span>,
+    },
     ...(isStaff
       ? [
           {
@@ -149,16 +171,6 @@ export default function UsersPanel({ scope }: { scope: UsersScope }) {
             dataIndex: 'username',
             render: (value: string | null) => <span dir="ltr">{value || '—'}</span>,
           },
-        ]
-      : [
-          {
-            title: 'شماره موبایل',
-            dataIndex: 'phone',
-            render: (phone: string) => <span dir="ltr">{phone}</span>,
-          },
-        ]),
-    ...(isStaff
-      ? [
           {
             title: 'نقش‌ها',
             dataIndex: 'roles',
@@ -213,7 +225,14 @@ export default function UsersPanel({ scope }: { scope: UsersScope }) {
   return (
     <div>
       <div className="toolbar toolbar-between">
-        <Text type="secondary">{copy.hint}</Text>
+        <Input
+          allowClear
+          prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-tertiary, rgba(0,0,0,0.45))' }} />}
+          placeholder="جستجو: نام، شماره موبایل یا کد ملی"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          style={{ maxWidth: 320 }}
+        />
         <div className="toolbar">
           <Button icon={<ReloadOutlined />} onClick={() => void load()}>
             به‌روزرسانی
@@ -231,56 +250,19 @@ export default function UsersPanel({ scope }: { scope: UsersScope }) {
         loading={loading}
         pagination={{ pageSize: 20 }}
         scroll={{ x: 'max-content' }}
+        size="middle"
       />
 
-      <Modal
+      <UserFormModal
+        key={formKey}
+        open={modalOpen}
         title={editing ? (isStaff ? 'ویرایش کارمند' : 'ویرایش کاربر') : copy.add}
-        open={createOpen}
-        onCancel={() => setCreateOpen(false)}
-        onOk={() => void submit()}
-        okText="ذخیره"
-        cancelText="انصراف"
         confirmLoading={saving}
-        forceRender
-      >
-        <Form form={form} layout="vertical">
-          <Form.Item label="نام کامل" name="fullName" rules={[{ required: true, message: 'نام کامل را وارد کنید' }]}>
-            <Input placeholder="نام و نام خانوادگی" />
-          </Form.Item>
-          <Form.Item
-            label="شماره موبایل"
-            name="phone"
-            rules={[{ required: true, message: 'شماره موبایل را وارد کنید' }]}
-          >
-            <Input placeholder="09xxxxxxxxx" dir="ltr" />
-          </Form.Item>
-          {isStaff && (
-            <>
-              <Form.Item
-                label="نام کاربری"
-                name="username"
-                rules={[{ required: true, message: 'نام کاربری را وارد کنید' }]}
-                extra="ورود اپراتور با نام کاربری و رمز عبور انجام می‌شود."
-              >
-                <Input dir="ltr" placeholder="username" autoComplete="off" />
-              </Form.Item>
-              <Form.Item
-                label="رمز عبور"
-                name="password"
-                rules={editing ? [] : [{ required: true, message: 'رمز عبور را وارد کنید' }]}
-                extra={editing ? 'برای تغییر رمز پر کنید؛ در غیر این صورت خالی بماند.' : 'حداقل ۸ کاراکتر.'}
-              >
-                <Input.Password dir="ltr" autoComplete="new-password" />
-              </Form.Item>
-              {!editing && (
-                <Text type="secondary" style={{ display: 'block', marginTop: -8 }}>
-                  نقش: اپراتور
-                </Text>
-              )}
-            </>
-          )}
-        </Form>
-      </Modal>
+        variant={isStaff ? 'staff' : 'participant'}
+        initial={editing}
+        onOk={submit}
+        onCancel={() => setModalOpen(false)}
+      />
     </div>
   );
 }
